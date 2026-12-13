@@ -482,16 +482,19 @@ docker compose build && docker compose up -d
 
 ### Tests and CI
 
-Every pull request runs `.github/workflows/ci.yml`: the Python tests, shellcheck and `docker compose config` on every overlay, both image builds, an `nginx -t` check of each auth mode, a smoke test of the running stack, and an end-to-end security suite. The last three are plain scripts you can run locally after building:
+Every pull request runs `.github/workflows/ci.yml`: the Python tests, shellcheck and `docker compose config` on every overlay, both image builds, an `nginx -t` check of each auth mode, a smoke test of the running stack, and two security suites (a fast one with a stubbed identity provider, and an end-to-end one against a real Keycloak). The last four are plain scripts you can run locally after building:
 
 ```bash
 docker compose build
 sh .github/scripts/check-nginx-modes.sh rorydavidson/easy-static-hoster-nginx:latest
 sh .github/scripts/smoke-test.sh
+sh .github/scripts/security-test.sh
 sh .github/scripts/e2e-security.sh            # extra args go to pytest, e.g. -k traversal
 ```
 
-The security suite (`e2e/`) starts the stack in OIDC mode against a throwaway Keycloak with four users (one per finance and support group, an admin, and one outside `OIDC_ALLOWED_GROUP`) and checks, by content and not only status code, that:
+**Security tests.** `security-test.sh` starts the OIDC stack with a stub in place of oauth2-proxy (`.github/scripts/security/`), so no identity provider is needed. It fills a content folder with one folder per access mode (plus hidden, malformed, nested, symlinked, root-level, trashed and temporary files), each file holding a unique `SECRET-…` marker. It then asks for every file as six personas: anonymous, a forged cookie, a user outside `OIDC_ALLOWED_GROUP`, two ordinary users and an admin. Any success, or any response containing a marker, where the persona shouldn't have access is a failure. It also tries about 20 path spellings (`//`, `%2e%2e`, `%2F`, case, `;`, `%00`, symlink hops), range and conditional requests, spoofed identity headers, the listings (`/`, `/api/public`, the sign-in page, the `index.html` on disk), short links, the write APIs, and calling the generator directly without its token. Positive controls check that the same files reach the people who should see them, so a broken stack can't pass by refusing everything. `generator/tests/test_security.py` covers the same ground in pytest, without Docker. Set `VERBOSE=1` to list every check.
+
+**End-to-end security tests.** `e2e-security.sh` (`e2e/`) starts the stack in OIDC mode against a throwaway Keycloak with four users (one per finance and support group, an admin, and one outside `OIDC_ALLOWED_GROUP`) and checks, by content and not only status code, that:
 
 - private, group-restricted, admin-only and malformed-ACL folders are served only to the right people, and never to anonymous visitors;
 - `meta.json`, `shortlinks.json`, dot-files and temp files are never served, to anyone;

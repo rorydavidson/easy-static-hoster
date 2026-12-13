@@ -526,3 +526,86 @@ def test_symlink_into_other_folder_not_listed(content):
     os.symlink("../fin/page.html", content / "pub" / "link.html")
     pub = next(c for c in generate.build_context(content, "T")["categories"] if c["folder"] == "pub")
     assert [p["path"] for p in pub["pages"]] == ["pub/page.html"]
+
+
+def _move(client, identity, src, dst):
+    return client.post("/api/move", headers=as_user(identity), json={"from": src, "to": dst})
+
+
+def test_move_rename_and_shortlinks_follow(client, content):
+    (content / "shortlinks.json").write_text(json.dumps({"o": "/owned/page.html", "x": "pub/page.html"}))
+    # Rename within a folder Bob owns
+    assert _move(client, BOB, "owned/page.html", "owned/renamed.html").status_code == 200
+    assert (content / "owned" / "renamed.html").exists()
+    assert not (content / "owned" / "page.html").exists()
+    assert json.loads((content / "shortlinks.json").read_text()) == {"o": "/owned/renamed.html", "x": "pub/page.html"}
+    # Move to a folder he can access (pub is public); short link follows
+    assert _move(client, BOB, "owned/renamed.html", "pub/from-bob.html").status_code == 200
+    assert (content / "pub" / "from-bob.html").exists()
+    assert json.loads((content / "shortlinks.json").read_text())["o"] == "/pub/from-bob.html"
+
+
+def test_move_permissions(client, content):
+    # Source needs manage rights; destination needs access
+    assert _move(client, BOB, "open/page.html", "open/x.html").status_code == 403
+    assert _move(client, BOB, "fin/page.html", "fin/x.html").status_code == 404
+    r = _move(client, BOB, "owned/page.html", "fin/x.html")
+    assert r.status_code == 400 and not (content / "fin" / "x.html").exists()
+    assert (content / "owned" / "page.html").exists()
+    assert _move(client, None, "owned/page.html", "owned/x.html").status_code == 401
+    # Admin can move anywhere
+    assert _move(client, CAROL, "fin/page.html", "open/from-fin.html").status_code == 200
+
+
+def test_move_never_overwrites_or_changes_type(client, content):
+    (content / "owned" / "other.html").write_text("other")
+    r = _move(client, BOB, "owned/page.html", "owned/other.html")
+    assert r.status_code == 409
+    assert (content / "owned" / "other.html").read_text() == "other"
+    assert (content / "owned" / "page.html").exists()
+    assert _move(client, BOB, "owned/page.html", "owned/page.png").status_code == 400
+    assert _move(client, BOB, "owned/page.html", "owned/page.html").status_code == 400
+
+
+@pytest.mark.parametrize("dst", [
+    "owned/.hidden.html", "owned/meta.json", "../page.html", "owned/sub/x.html",
+    ".trash/x.html", "nope/x.html", "owned/a\\b.html", "owned/a\nb.html", "", "owned/",
+])
+def test_move_rejects_bad_destinations(client, content, dst):
+    assert _move(client, CAROL, "owned/page.html", dst).status_code in (400, 404)
+    assert (content / "owned" / "page.html").exists()
+
+
+def test_move_cannot_reach_server_files(client, content):
+    (content / "open" / "meta.json").write_text("{}")
+    assert _move(client, CAROL, "open/meta.json", "open/meta.html").status_code == 400
+    assert (content / "open" / "meta.json").exists()
+
+
+def test_move_symlink_rename_only(client, content):
+    os.symlink("page.html", content / "pub" / "link.html")
+    assert _move(client, CAROL, "pub/link.html", "open/link.html").status_code == 400
+    assert _move(client, CAROL, "pub/link.html", "pub/alias.html").status_code == 200
+    assert os.readlink(content / "pub" / "alias.html") == "page.html"
+
+
+def test_move_basic_auth(client, content, monkeypatch):
+    import base64
+    monkeypatch.setattr(shortlinks_server, "_OIDC_MODE", False)
+    monkeypatch.setenv("BASIC_AUTH", "admin:secret")
+    good = {"Authorization": "Basic " + base64.b64encode(b"admin:secret").decode()}
+    body = {"from": "open/page.html", "to": "pub/moved.html"}
+    assert client.post("/api/move", json=body).status_code == 401
+    assert client.post("/api/move", headers=good, json=body).status_code == 200
+    assert (content / "pub" / "moved.html").exists()
+
+
+def test_move_button_only_for_managers(client, content, cookie_identity, monkeypatch):
+    import generate
+    monkeypatch.setenv("OIDC_ISSUER_URL", "https://idp.invalid")
+    monkeypatch.setattr(generate, "oidc_logout_url", lambda: "")
+    shortlinks_server.set_index_context(_context(content))
+    cookie(client, "bob")
+    html = client.get("/_index", headers={"X-Generator-Token": TOKEN}).get_data(as_text=True)
+    assert html.count('onclick="openMove(event, this)"') == 1
+    assert '<option value="owned">' in html and '<option value="fin">' not in html
