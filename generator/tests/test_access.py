@@ -391,3 +391,38 @@ def test_restricted_folders_left_off_index_without_oidc(content, monkeypatch):
     folders = {c["folder"] for c in generate.build_context(content, "T")["categories"]}
     assert "fin" not in folders and "mine" not in folders and "legacy" not in folders
     assert {"open", "pub", "bad"} <= folders
+
+
+def test_user_menu_shows_groups_and_admin_status(client, content, cookie_identity, monkeypatch):
+    import generate
+    monkeypatch.setenv("OIDC_ISSUER_URL", "https://idp.invalid")
+    monkeypatch.setattr(generate, "oidc_logout_url", lambda: "")
+    shortlinks_server.set_index_context(_context(content))
+
+    def menu(who):
+        cookie(client, who)
+        return client.get("/_index", headers={"X-Generator-Token": TOKEN}).get_data(as_text=True)
+
+    bob = menu("bob")
+    assert 'id="user-menu-panel"' in bob
+    assert "<li>sales</li>" in bob and "<li>users</li>" in bob
+    assert "not a member of &ldquo;admins&rdquo;" in bob
+
+    carol = menu("carol")
+    assert 'admins<span class="um-tag">admin</span>' in carol
+    assert "Yes &mdash; can change access on every folder" in carol
+
+    monkeypatch.delenv("OIDC_ADMIN_GROUP")
+    assert "No admin group is configured (OIDC_ADMIN_GROUP)" in menu("carol")
+
+
+def test_identity_logged_once_per_change(caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="access")
+    access._log_identity(BOB)
+    access._log_identity(BOB)
+    access._log_identity(CAROL)
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 2
+    assert "bob@example.com: groups [sales, users], admin: no" in lines[0]
+    assert "admin: yes" in lines[1]

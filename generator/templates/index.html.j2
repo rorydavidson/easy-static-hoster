@@ -578,7 +578,38 @@
     .access-badge.deny    { background: #fdecea; color: #a32d22; }
     /* Access sits at the right with Upload, not halfway across */
     .access-btn + .upload-btn { margin-left: 0.4rem; }
-    .user-name { font-size: 0.72rem; opacity: 0.8; margin-right: 0.5rem; }
+    /* ── Signed-in user menu (OIDC) ──────────────────────────── */
+    .user-menu { position: relative; margin-top: 0.2rem; }
+    .user-name {
+      display: inline-flex; align-items: center; gap: 0.3rem;
+      font: inherit; font-size: 0.72rem; color: rgba(255, 255, 255, 0.75);
+      background: none; border: 1px solid transparent; border-radius: 6px;
+      padding: 0.35rem 0.5rem; cursor: pointer;
+    }
+    .user-name:hover, .user-name[aria-expanded="true"] { border-color: rgba(255, 255, 255, 0.15); color: #fff; }
+    .user-menu-panel {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 50;
+      min-width: 240px; max-width: 340px;
+      background: #fff; color: var(--text, #1a1d2e);
+      border: 1px solid var(--border, #e2e5ee); border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+      padding: 0.75rem 0.9rem; font-size: 0.78rem; text-align: left;
+    }
+    .user-menu-panel.hidden { display: none; }
+    .um-label {
+      font-size: 0.62rem; font-weight: 700; letter-spacing: 0.06em;
+      text-transform: uppercase; color: #8a90a4; margin: 0.6rem 0 0.25rem;
+    }
+    .um-label:first-child { margin-top: 0; }
+    .um-value { word-break: break-all; }
+    .um-groups { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+    .um-groups li { padding: 0.15rem 0; word-break: break-all; }
+    .um-tag {
+      font-size: 0.6rem; font-weight: 700; padding: 0.05rem 0.35rem; margin-left: 0.3rem;
+      border-radius: 999px; background: #e6f4ea; color: #1e6b35;
+    }
+    .um-empty, .um-note { color: #8a90a4; }
+    .um-no { color: #a32d22; }
     .access-options { display: flex; flex-direction: column; gap: 0.45rem; margin: 0.4rem 0 0.6rem; }
     .access-options label { font-size: 0.8rem; display: flex; gap: 0.45rem; align-items: flex-start; cursor: pointer; }
     .access-options small { display: block; color: #7a8094; font-size: 0.68rem; }
@@ -622,7 +653,37 @@
       {% if auth_mode == "oidc" and not signed_in %}
       <a href="/?signin=1" class="sign-out-btn" title="Sign in">Sign in</a>
       {% elif auth_mode == "oidc" %}
-      <span class="user-name">{{ user_name }}</span>
+      <div class="user-menu">
+        <button type="button" class="user-name" id="user-menu-btn"
+                aria-haspopup="true" aria-expanded="false" aria-controls="user-menu-panel"
+                onclick="toggleUserMenu(event)" title="Your account and groups">
+          {{ user_name }}
+          <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div id="user-menu-panel" class="user-menu-panel hidden" role="dialog" aria-label="Your account">
+          <div class="um-label">Signed in as</div>
+          <div class="um-value">{{ user_name }}</div>
+          <div class="um-label">Groups ({{ user_groups | length }})</div>
+          {% if user_groups %}
+          <ul class="um-groups">
+            {% for g in user_groups %}
+            <li>{{ g }}{% if admin_group and g == admin_group %}<span class="um-tag">admin</span>{% endif %}</li>
+            {% endfor %}
+          </ul>
+          {% else %}
+          <div class="um-empty">No groups were received from the identity provider.</div>
+          {% endif %}
+          <div class="um-label">Folder admin</div>
+          {% if is_admin %}
+          <div class="um-value">Yes &mdash; can change access on every folder</div>
+          {% elif admin_group %}
+          <div class="um-value um-no">No &mdash; not a member of &ldquo;{{ admin_group }}&rdquo;</div>
+          {% else %}
+          <div class="um-value um-no">No admin group is configured (OIDC_ADMIN_GROUP)</div>
+          {% endif %}
+          <div class="um-note" style="margin-top:0.6rem;font-size:0.68rem">Group changes apply after signing out and in again.</div>
+        </div>
+      </div>
       <a href="#" class="sign-out-btn" title="Sign out" onclick="handleSignOut(event)">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
         Sign out
@@ -908,6 +969,30 @@
       _uploadFolder = null;
       document.getElementById('cred-modal').classList.add('hidden');
     }
+
+    /* ── User menu (OIDC) ──────────────────────────────────── */
+    function toggleUserMenu(e) {
+      e.stopPropagation();
+      var btn = document.getElementById('user-menu-btn');
+      var panel = document.getElementById('user-menu-panel');
+      var open = panel.classList.toggle('hidden') === false;
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    function closeUserMenu() {
+      var panel = document.getElementById('user-menu-panel');
+      if (!panel || panel.classList.contains('hidden')) return;
+      panel.classList.add('hidden');
+      document.getElementById('user-menu-btn').setAttribute('aria-expanded', 'false');
+    }
+
+    document.addEventListener('click', function (e) {
+      var menu = document.querySelector('.user-menu');
+      if (menu && !menu.contains(e.target)) closeUserMenu();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeUserMenu();
+    });
 
     /* ── Folder access (OIDC) ───────────────────────────────── */
     var _accessFolder = null;
