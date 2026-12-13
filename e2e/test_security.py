@@ -237,6 +237,19 @@ def test_public_listing_for_sign_in_page(cookies):
     assert data.get("version")
 
 
+def test_admin_making_a_folder_public_lists_it_on_sign_in_page(cookies, area):
+    folder = f"{area}-x"
+    _put(folder, "notice.html")
+    # As if the generator had owned it from startup (it runs as uid 1000)
+    os.chown(CONTENT / folder, 1000, 1000)
+    assert folder not in raw_request("/api/public").text
+    resp = _api(cookies["carol"], "/api/access", {"folder": folder, "access": "public"})
+    assert resp.status == 200, resp.text
+    wait_for(lambda: folder in raw_request("/api/public").text,
+             "the newly public folder to be listed for signed-out visitors")
+    assert_served(raw_request(f"/{folder}/notice.html"), f"{folder}/notice.html")
+
+
 def test_version_shown_on_index(cookies):
     assert b"app-version" in raw_request("/", cookie=cookies["bob"]).body
 
