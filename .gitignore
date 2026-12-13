@@ -1,7 +1,10 @@
 .env
 
-# Generated index — rebuilt automatically at runtime
-content/index.html
+# Content is deployment data. Everything added under content/ (pages,
+# meta.json, uploads, the generated index.html) is ignored; the example
+# files already in the repo stay tracked, since ignore rules never apply
+# to tracked files. Use `git add -f` to add a new example on purpose.
+content/*
 
 # Common OS files
 .DS_Store
