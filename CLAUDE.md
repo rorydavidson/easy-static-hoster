@@ -55,7 +55,7 @@ content/
 - **Filename humanization:** `my-report-2025.html` → "My Report 2025". Hyphens and underscores become spaces, title-cased.
 - **`_`-prefixed HTML files** (e.g. `_example.html`) are "example" placeholders: shown in the index only while no regular HTML files exist in the folder. Hidden automatically once real content is added. Still served by Nginx if linked directly.
 - **`meta.json` in a folder** (optional): `{ "title": "Custom Name", "order": 1, "hidden": false }`. `hidden` only removes the category from the index; its files are still served.
-- **Folder access (OIDC mode only)** in `meta.json`: `"access"` is `public` | `authenticated` (default) | `group` (with `"groups": [...]`) | `private` (with `"users": [...]`); `"owner"` may change it. Admins (`OIDC_ADMIN_GROUP`) see and manage everything. Fails closed on malformed values. Outside OIDC mode, group/private folders are left off the index (with a warning) but still served.
+- **Folder access (OIDC mode only)** in `meta.json`: `"access"` is `public` | `authenticated` (default) | `group` (with `"groups": [...]`) | `private` (with `"users": [...]`); `"owner"` may change it. Admins (`OIDC_ADMIN_GROUP`) see and manage everything. Fails closed on malformed values, and when a folder once seen as group/private loses its `meta.json` (remembered in `content/.access-state.json`; write `"access": "authenticated"` to open it on purpose). Outside OIDC mode, group/private folders are left off the index (with a warning) but still served.
 - Files at the content root (other than `index.html`) are not shown in the index.
 - Dot-files are never listed (nginx never serves them). A page that is a symlink out of its own folder is not listed: its `<title>` may belong to a folder this one's viewers cannot open.
 - **Site branding:** `content/.site/logo.<ext>` replaces the built-in navbar logo; `content/.site/banner.<ext>` (optional, none by default) is shown above the categories and on the OIDC sign-in page. Uploaded via the header's Branding button (OIDC admins / the Basic Auth user). nginx serves only these two, publicly, at `/_branding/logo` and `/_branding/banner` (try_files order = `branding.EXTENSIONS`); the rest of `.site/` is never served. `_branding` is a reserved folder name.
@@ -99,6 +99,7 @@ docker compose build && docker compose up -d
 | `GENERATOR_TOKEN`    | (unset)        | OIDC mode: **required** by the overlay. Shared secret nginx injects as `X-Generator-Token` on calls to the generator; the generator rejects requests missing it, preventing other Docker-network containers spoofing identity headers. Characters `A-Za-z0-9+/=_-` only |
 | `OIDC_ADMIN_GROUP`   | (unset)        | OIDC mode: members see every folder and can change any folder's access |
 | `PUBLIC_FOLDERS`     | `admin`        | OIDC mode: who may set a folder to public — `admin`, `owner` or `off` |
+| `APP_VERSION`        | `dev`          | Build arg of the generator image (CI passes `git describe --tags`); shown in the index footer and on the sign-in page |
 | `OAUTH2_PROXY_URL`   | `http://oauth2-proxy:4180` | Where the generator asks oauth2-proxy who owns a session cookie |
 
 ## Security Posture

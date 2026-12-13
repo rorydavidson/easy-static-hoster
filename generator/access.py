@@ -24,6 +24,13 @@ name and preferred username oauth2-proxy reports.
 Everything fails closed: an unreadable or malformed meta.json, an unknown
 access mode, or a group/private folder with an empty list denies access to
 everyone except admins until it is fixed.
+
+A folder with no meta.json is open to any signed-in user, unless it was
+once restricted (group or private): then losing its meta.json (a botched
+rsync, a stray rm) makes it admin-only rather than open to everyone. The
+folders seen restricted are kept in CONTENT_DIR/.access-state.json, so this
+holds across restarts. Writing a meta.json with "access": "authenticated"
+or "public" opens such a folder on purpose.
 """
 
 import hashlib
@@ -160,6 +167,66 @@ def acl_from_meta(meta: object) -> Acl:
     return Acl(mode, owner=owner)
 
 
+# ── Folders seen restricted (fail closed when their meta.json goes) ─────────
+
+STATE_FILENAME = ".access-state.json"   # dot-file: never served or indexed
+
+# content dir → names of top-level folders last seen as group/private
+_restricted: dict[str, set[str]] = {}
+_state_lock = threading.Lock()
+_warned_missing: set[str] = set()
+
+
+def _restricted_folders(content_dir: Path) -> set[str]:
+    """The persisted set for this content dir (caller holds _state_lock)."""
+    key = str(content_dir)
+    names = _restricted.get(key)
+    if names is None:
+        names = set()
+        try:
+            data = json.loads((content_dir / STATE_FILENAME).read_text(encoding="utf-8"))
+            names = {n for n in data.get("restricted", []) if isinstance(n, str)}
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            log.warning("Cannot read %s, starting with no remembered restrictions: %s",
+                        STATE_FILENAME, exc)
+        _restricted[key] = names
+    return names
+
+
+def _remember_restricted(content_dir: Path, folder: str, restricted: bool) -> None:
+    with _state_lock:
+        names = _restricted_folders(content_dir)
+        if (folder in names) == restricted:
+            return
+        if restricted:
+            names.add(folder)
+        else:
+            names.discard(folder)
+        _warned_missing.discard(folder)
+        path = content_dir / STATE_FILENAME
+        tmp = path.with_name(STATE_FILENAME + ".tmp")
+        try:
+            tmp.write_text(json.dumps({"restricted": sorted(names)}, indent=2) + "\n",
+                           encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as exc:
+            log.warning("Cannot save %s: %s", STATE_FILENAME, exc)
+
+
+def _was_restricted(content_dir: Path, folder: str) -> bool:
+    with _state_lock:
+        return folder in _restricted_folders(content_dir)
+
+
+def forget_state() -> None:
+    """Drop the in-memory copy, so the next check reloads the file."""
+    with _state_lock:
+        _restricted.clear()
+        _warned_missing.clear()
+
+
 # meta.json path → (file identity, Acl). The identity includes the inode and
 # ctime, not just mtime and size: swapping or moving folders whose meta.json
 # files share a size and mtime (rsync, tar, cp -p) must not reuse the ACL
@@ -181,7 +248,16 @@ def folder_acl(content_dir: Path, folder: str) -> Acl:
     try:
         st = meta_path.stat()
     except (FileNotFoundError, NotADirectoryError):
-        return OPEN_ACL  # no meta.json, or a file at the content root
+        # No meta.json, or a file at the content root
+        if _was_restricted(content_dir, folder):
+            with _state_lock:
+                first = folder not in _warned_missing
+                _warned_missing.add(folder)
+            if first:
+                log.warning("%s/ was restricted but has no meta.json now; only admins can "
+                            "open it until access is set again", folder)
+            return DENY_ACL
+        return OPEN_ACL
     except OSError as exc:
         log.warning("Cannot stat %s, denying access: %s", meta_path, exc)
         return DENY_ACL
@@ -200,6 +276,10 @@ def folder_acl(content_dir: Path, folder: str) -> Acl:
         log.warning("Cannot parse %s, denying access to the folder: %s", meta_path, exc)
         meta = None
     acl = acl_from_meta(meta)
+    if acl.mode in (GROUP, PRIVATE):
+        _remember_restricted(content_dir, folder, True)
+    elif acl.mode in (PUBLIC, AUTHENTICATED):
+        _remember_restricted(content_dir, folder, False)
     if acl.mode == DENY and meta is not None:
         log.warning("%s: invalid access settings; only admins can open the folder", meta_path)
     with _acl_lock:
@@ -436,6 +516,7 @@ def _log_identity(identity: Identity) -> None:
 
 
 def clear_caches() -> None:
+    forget_state()
     with _acl_lock:
         _acl_cache.clear()
     with _identity_lock:

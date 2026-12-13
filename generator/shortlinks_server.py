@@ -794,6 +794,7 @@ def public_folders():
     view = filter_context(context, None)
     resp = jsonify({
         "open_new_tab": view.get("open_new_tab", True),
+        "version": view.get("version", ""),
         "categories": [
             {
                 "title": c["title"],

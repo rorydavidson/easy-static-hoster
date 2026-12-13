@@ -265,7 +265,7 @@
     <div id="public-folders"></div>
   </section>
 
-  <footer>Protected by single sign-on</footer>
+  <footer>Protected by single sign-on<span id="app-version"></span></footer>
 
   <script>
     // Public folders need no sign-in; list them, collapsed, under the card.
@@ -303,6 +303,9 @@
       fetch('/api/public', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
+          if (data && data.version) {
+            document.getElementById('app-version').textContent = ' · v' + data.version;
+          }
           if (!data || !data.categories || !data.categories.length) return;
           var list = document.getElementById('public-folders');
           data.categories.forEach(function (cat) {

@@ -609,3 +609,51 @@ def test_move_button_only_for_managers(client, content, cookie_identity, monkeyp
     html = client.get("/_index", headers={"X-Generator-Token": TOKEN}).get_data(as_text=True)
     assert html.count('onclick="openMove(event, this)"') == 1
     assert '<option value="owned">' in html and '<option value="fin">' not in html
+
+
+# ── A restricted folder that loses its meta.json fails closed ────────────────
+
+def test_restricted_folder_losing_meta_json_is_admin_only(content):
+    assert access.folder_acl(content, "fin").mode == access.GROUP
+    (content / "fin" / "meta.json").unlink()
+    assert access.folder_acl(content, "fin").mode == access.DENY
+    assert not access.uri_allowed(content, "/fin/page.html", ALICE)
+    assert not access.uri_allowed(content, "/fin/page.html", BOB)
+    assert access.uri_allowed(content, "/fin/page.html", CAROL)   # admin
+
+
+def test_lost_restriction_survives_a_restart(content):
+    assert access.folder_acl(content, "mine").mode == access.PRIVATE
+    (content / "mine" / "meta.json").unlink()
+    access.clear_caches()
+    access.forget_state()          # as if the generator restarted
+    assert access.folder_acl(content, "mine").mode == access.DENY
+
+
+def test_folder_never_restricted_keeps_signed_in_default(content):
+    assert access.folder_acl(content, "open").mode == access.AUTHENTICATED
+    (content / "pub" / "meta.json").unlink()   # public → no meta: signed-in users
+    assert access.folder_acl(content, "pub").mode == access.AUTHENTICATED
+
+
+def test_explicitly_opening_a_folder_clears_the_restriction(content):
+    assert access.folder_acl(content, "fin").mode == access.GROUP
+    (content / "fin" / "meta.json").write_text('{"access": "authenticated"}')
+    assert access.folder_acl(content, "fin").mode == access.AUTHENTICATED
+    (content / "fin" / "meta.json").unlink()
+    assert access.folder_acl(content, "fin").mode == access.AUTHENTICATED
+
+
+def test_malformed_meta_does_not_clear_the_restriction(content):
+    assert access.folder_acl(content, "fin").mode == access.GROUP
+    (content / "fin" / "meta.json").write_text("{oops")
+    assert access.folder_acl(content, "fin").mode == access.DENY
+    (content / "fin" / "meta.json").unlink()
+    assert access.folder_acl(content, "fin").mode == access.DENY
+
+
+def test_restriction_state_file_is_a_dot_file(content):
+    access.folder_acl(content, "fin")
+    state = content / access.STATE_FILENAME
+    assert state.name.startswith(".")
+    assert "fin" in json.loads(state.read_text())["restricted"]

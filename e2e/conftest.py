@@ -221,7 +221,8 @@ def content() -> Path:
     }) + "\n")
 
     # The generator picks changes up by polling; wait for the index
-    wait_for(lambda: b"welcome.html" in raw_request("/").body, "the index to list the seeded content")
+    wait_for(lambda: b"welcome.html" in raw_request("/api/public").body,
+             "the index to list the seeded content")
     return CONTENT
 
 
