@@ -9,9 +9,8 @@
 #   OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, COOKIE_SECRET
 #   VIRTUAL_HOST=reports.example.com
 #
-# This overlay moves the nginx-proxy routing from nginx to oauth2-proxy,
-# so that external traffic hits oauth2-proxy first (for OIDC login), which
-# then proxies authenticated requests to nginx internally.
+# nginx-proxy routes to nginx, which authenticates every request with
+# oauth2-proxy (auth_request) and enforces per-folder access.
 
 networks:
   proxy:
@@ -19,12 +18,13 @@ networks:
     name: ${PROXY_NETWORK:-nginx-proxy}
 
 services:
-  oauth2-proxy:
+  # nginx is the front door in OIDC mode too, so it is what nginx-proxy routes to
+  nginx:
     environment:
       VIRTUAL_HOST: ${VIRTUAL_HOST:?VIRTUAL_HOST must be set}
-      VIRTUAL_PORT: "4180"
-      # Tell oauth2-proxy its public callback URL (required behind a reverse proxy)
-      OAUTH2_PROXY_REDIRECT_URL: https://${VIRTUAL_HOST}/oauth2/callback
+      VIRTUAL_PORT: "8080"
+      # Trust X-Forwarded-For only from the Docker networks nginx-proxy is on
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-auto}
       # Uncomment for auto-TLS via acme-companion:
       # LETSENCRYPT_HOST: ${LETSENCRYPT_HOST:-}
       # LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:-}
@@ -33,3 +33,8 @@ services:
     networks:
       - default
       - proxy
+
+  oauth2-proxy:
+    environment:
+      # Tell oauth2-proxy its public callback URL (required behind a reverse proxy)
+      OAUTH2_PROXY_REDIRECT_URL: https://${VIRTUAL_HOST}/oauth2/callback

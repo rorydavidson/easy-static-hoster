@@ -563,6 +563,27 @@
       color: #c4c8d8;
       border-top: 1px solid var(--border);
     }
+    /* ── Folder access (OIDC) ────────────────────────────────── */
+    .access-badge {
+      font-size: 0.62rem;
+      padding: 0.1rem 0.45rem;
+      border-radius: 999px;
+      background: #eef0f6;
+      color: #5c6378;
+      white-space: nowrap;
+    }
+    .access-badge.public  { background: #e6f4ea; color: #1e6b35; }
+    .access-badge.private { background: #fdecea; color: #a32d22; }
+    .access-badge.group   { background: #e8edfb; color: #2f4aa8; }
+    .access-badge.deny    { background: #fdecea; color: #a32d22; }
+    /* Access sits at the right with Upload, not halfway across */
+    .access-btn + .upload-btn { margin-left: 0.4rem; }
+    .user-name { font-size: 0.72rem; opacity: 0.8; margin-right: 0.5rem; }
+    .access-options { display: flex; flex-direction: column; gap: 0.45rem; margin: 0.4rem 0 0.6rem; }
+    .access-options label { font-size: 0.8rem; display: flex; gap: 0.45rem; align-items: flex-start; cursor: pointer; }
+    .access-options small { display: block; color: #7a8094; font-size: 0.68rem; }
+    .access-groups { margin: 0 0 0.6rem 1.4rem; display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.76rem; }
+    .access-groups.hidden { display: none; }
   </style>
 </head>
 <body>
@@ -598,7 +619,10 @@
         New category
       </button>
       {% endif %}
-      {% if auth_mode == "oidc" %}
+      {% if auth_mode == "oidc" and not signed_in %}
+      <a href="/?signin=1" class="sign-out-btn" title="Sign in">Sign in</a>
+      {% elif auth_mode == "oidc" %}
+      <span class="user-name">{{ user_name }}</span>
       <a href="#" class="sign-out-btn" title="Sign out" onclick="handleSignOut(event)">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
         Sign out
@@ -611,7 +635,7 @@
   <div class="search-bar">
     <div class="search-wrap">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="text" class="search-input" id="search-input" placeholder="Filter pages\u2026" autocomplete="off" spellcheck="false">
+      <input type="text" class="search-input" id="search-input" placeholder="Filter pages&hellip;" autocomplete="off" spellcheck="false">
     </div>
   </div>
   {% endif %}
@@ -630,6 +654,24 @@
       <div class="category-label">
         <span class="category-name">{{ cat.title }}</span>
         <span class="category-count">{{ cat.pages | length }}</span>
+        {% if auth_mode == "oidc" %}
+        {% set acc = cat.access or "authenticated" %}
+        <span class="access-badge {{ acc }}" title="Who can see this category">
+          {%- if acc == "public" %}Public
+          {%- elif acc == "private" %}Private{% if is_admin and cat.users %}: {{ cat.users | join(", ") }}{% endif %}
+          {%- elif acc == "group" %}Group: {{ cat.groups | join(", ") }}
+          {%- elif acc == "deny" %}Invalid meta.json
+          {%- else %}Signed-in users{% endif -%}
+        </span>
+        {% if cat.can_manage %}
+        <button type="button" class="upload-btn access-btn"
+                data-folder="{{ cat.folder }}" data-title="{{ cat.title }}"
+                data-access="{{ acc }}" data-groups='{{ cat.groups | tojson }}'
+                onclick="openAccess(this)" title="Change who can see {{ cat.title }}">
+          Access
+        </button>
+        {% endif %}
+        {% endif %}
         {% if upload_enabled %}
         <button type="button" class="upload-btn" data-folder="{{ cat.folder }}"
                 onclick="triggerUpload(this.dataset.folder)"
@@ -724,6 +766,45 @@
       </div>
     </div>
   </div>
+
+  {% if auth_mode == "oidc" and signed_in %}
+  <!-- Folder access modal (admins and folder owners) -->
+  <div id="access-modal" class="cred-modal hidden" role="dialog" aria-modal="true" aria-label="Category access">
+    <div class="cred-dialog">
+      <div class="cred-title" id="access-title">Access</div>
+      <div class="access-options">
+        <label><input type="radio" name="access-mode" value="private" onchange="accessModeChanged()">
+          <span>Only me<small>Visible only to {{ user_name }} (and admins)</small></span></label>
+        <label><input type="radio" name="access-mode" value="group" onchange="accessModeChanged()">
+          <span>Groups<small>Members of the groups chosen below</small></span></label>
+        <label><input type="radio" name="access-mode" value="authenticated" onchange="accessModeChanged()">
+          <span>Signed-in users<small>Anyone who can sign in to this site</small></span></label>
+        {% if public_folders == "owner" or (public_folders == "admin" and is_admin) %}
+        <label><input type="radio" name="access-mode" value="public" onchange="accessModeChanged()">
+          <span>Public<small>Anyone with the link, no sign-in</small></span></label>
+        {% endif %}
+      </div>
+      <div class="access-groups hidden" id="access-groups">
+        {% for g in user_groups %}
+        <label><input type="checkbox" class="access-group" value="{{ g }}"> {{ g }}</label>
+        {% endfor %}
+        {% if is_admin %}
+        <div class="cred-field">
+          <label for="access-other-groups">Other groups (comma-separated)</label>
+          <input id="access-other-groups" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        {% elif not user_groups %}
+        <small>You are not in any groups.</small>
+        {% endif %}
+      </div>
+      <div class="mkdir-error" id="access-error" aria-live="polite"></div>
+      <div class="cred-actions">
+        <button type="button" class="cred-confirm" onclick="saveAccess()">Save</button>
+        <button type="button" class="cred-cancel" onclick="closeAccess()">Cancel</button>
+      </div>
+    </div>
+  </div>
+  {% endif %}
 
   <!-- Shared short link editor popover -->
   <div id="link-popover" class="link-popover hidden" role="dialog" aria-label="Edit short link">
@@ -826,6 +907,68 @@
     function credCancel() {
       _uploadFolder = null;
       document.getElementById('cred-modal').classList.add('hidden');
+    }
+
+    /* ── Folder access (OIDC) ───────────────────────────────── */
+    var _accessFolder = null;
+
+    function openAccess(btn) {
+      var modal = document.getElementById('access-modal');
+      if (!modal) return;
+      _accessFolder = btn.dataset.folder;
+      document.getElementById('access-title').textContent = 'Who can see \u201c' + btn.dataset.title + '\u201d?';
+      document.getElementById('access-error').textContent = '';
+      var groups = [];
+      try { groups = JSON.parse(btn.dataset.groups || '[]'); } catch (e) {}
+      var mine = [];
+      document.querySelectorAll('.access-group').forEach(function (cb) {
+        cb.checked = groups.indexOf(cb.value) !== -1;
+        mine.push(cb.value);
+      });
+      var other = document.getElementById('access-other-groups');
+      if (other) other.value = groups.filter(function (g) { return mine.indexOf(g) === -1; }).join(', ');
+      document.querySelectorAll('input[name="access-mode"]').forEach(function (r) {
+        r.checked = r.value === btn.dataset.access;
+      });
+      accessModeChanged();
+      modal.classList.remove('hidden');
+    }
+
+    function accessModeChanged() {
+      var sel = document.querySelector('input[name="access-mode"]:checked');
+      document.getElementById('access-groups').classList.toggle('hidden', !sel || sel.value !== 'group');
+    }
+
+    function closeAccess() {
+      _accessFolder = null;
+      document.getElementById('access-modal').classList.add('hidden');
+    }
+
+    function saveAccess() {
+      var errEl = document.getElementById('access-error');
+      var sel = document.querySelector('input[name="access-mode"]:checked');
+      if (!sel) { errEl.textContent = 'Choose who can see this category'; return; }
+      var groups = [];
+      document.querySelectorAll('.access-group:checked').forEach(function (cb) { groups.push(cb.value); });
+      var other = document.getElementById('access-other-groups');
+      if (other) other.value.split(',').forEach(function (g) { g = g.trim(); if (g) groups.push(g); });
+      if (sel.value === 'group' && !groups.length) { errEl.textContent = 'Choose at least one group'; return; }
+      if (sel.value === 'public' &&
+          !confirm('Anyone with the link will be able to open these pages without signing in. Continue?')) return;
+      errEl.textContent = '';
+      fetch('/api/access', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder: _accessFolder, access: sel.value, groups: groups }),
+      })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (res) {
+        if (!res.ok) { errEl.textContent = res.data.error || 'Failed to save'; return; }
+        closeAccess();
+        _showUploadToast('Access updated \u2014 refreshing\u2026', 'ok');
+        setTimeout(function () { location.reload(); }, 800);
+      })
+      .catch(function () { errEl.textContent = 'Network error'; });
     }
 
     /* ── New category ────────────────────────────────────────── */

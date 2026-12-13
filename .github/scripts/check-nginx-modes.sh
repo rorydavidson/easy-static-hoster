@@ -17,7 +17,7 @@ trap 'docker rm -f "generator-$$" >/dev/null 2>&1; docker network rm "$NETWORK" 
 
 failures=0
 
-# check <label> <expect sandbox: yes|no> [docker run -e flags...]
+# check <label> <expect sandbox: yes|no|public> [docker run -e flags...]
 check() {
     label="$1"; expect="$2"; shift 2
     output=$(docker run --rm --network "$NETWORK" "$@" --entrypoint sh "$IMAGE" -c '
@@ -30,6 +30,10 @@ check() {
     echo "$output" | grep -q "test is successful" || result="nginx -t failed"
     if [ "$expect" = yes ]; then
         echo "$output" | grep -q 'default "sandbox' || result="expected sandbox"
+    elif [ "$expect" = public ]; then
+        # OIDC: only pages in public folders are sandboxed
+        # shellcheck disable=SC2016  # a literal nginx variable
+        echo "$output" | grep -q 'default $public_page_csp;' || result="expected public-folder sandbox"
     else
         echo "$output" | grep -q 'default "";' || result="expected no sandbox"
     fi
@@ -42,8 +46,11 @@ check "basic auth"             yes -e BASIC_AUTH=user:pw
 check "basic + AUTH_GLOBAL"    no  -e BASIC_AUTH=user:pw -e AUTH_GLOBAL=true
 check "AUTH_GLOBAL=false"      yes -e BASIC_AUTH=user:pw -e AUTH_GLOBAL=false
 check "CONTENT_SANDBOX=false"  no  -e CONTENT_SANDBOX=false
-check "OIDC"                   no  -e OIDC_ISSUER_URL=https://idp.example \
+check "OIDC"                   public -e OIDC_ISSUER_URL=https://idp.example \
+                                   -e GENERATOR_TOKEN=ci-token \
                                    -e TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+check "OIDC + CONTENT_SANDBOX=false" no -e OIDC_ISSUER_URL=https://idp.example \
+                                   -e CONTENT_SANDBOX=false
 check "TRUSTED_PROXIES=auto"   yes -e TRUSTED_PROXIES=auto
 
 # Conflicting modes must refuse to start

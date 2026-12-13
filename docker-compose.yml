@@ -1,3 +1,10 @@
+# Bounded container logs so a busy site cannot fill the host disk
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   generator:
     image: rorydavidson/easy-static-hoster-generator:latest
@@ -11,10 +18,14 @@ services:
       BASIC_AUTH: ${BASIC_AUTH:-}
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
       GENERATOR_TOKEN: ${GENERATOR_TOKEN:-}
     expose:
       - "5000"
     restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "test", "-f", "/content/index.html"]
       interval: 2s
@@ -40,3 +51,12 @@ services:
       generator:
         condition: service_healthy
     restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

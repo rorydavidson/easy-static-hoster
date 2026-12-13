@@ -1,4 +1,4 @@
-# OIDC / SSO overlay — adds oauth2-proxy in front of nginx
+# OIDC / SSO overlay — adds oauth2-proxy (sign-in) behind nginx
 #
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d
@@ -9,23 +9,36 @@
 #   OIDC_CLIENT_SECRET=<your-client-secret>
 #   COOKIE_SECRET=<openssl rand -base64 24>
 #   OIDC_ALLOWED_GROUP=easyhoster-users
+#   GENERATOR_TOKEN=<openssl rand -hex 32>
 #
-# The oauth2-proxy container handles the OIDC login flow and proxies
-# authenticated requests to nginx. Nginx is no longer exposed to the
-# host — only oauth2-proxy is reachable from outside.
+# Optional:
+#   OIDC_ADMIN_GROUP=easyhoster-admins   (sees and manages every folder)
+#   PUBLIC_FOLDERS=admin                  (who may make a folder public:
+#                                          admin | owner | off)
+#
+# nginx stays the front door and checks every request: with oauth2-proxy
+# (sign-in, sessions, /oauth2/* endpoints) and with the generator (per-folder
+# access from meta.json: public, signed-in users, groups or private).
+# oauth2-proxy is not exposed to the host; nginx proxies /oauth2/ to it.
 
 services:
-  # Remove nginx's host port — traffic must go through oauth2-proxy
-  nginx:
-    ports: !override []
+  generator:
     environment:
-      # Only oauth2-proxy (and any proxy in front of it) can reach nginx, so
-      # the private Docker ranges can be trusted to report the client IP.
-      # Not "auto": with nginx-proxy in front, its network is not attached to
-      # nginx, and every user would share one rate-limit bucket. Requests only
-      # get here after sign-in, so the spoofing this allows is limited to
-      # authenticated users.
-      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      # Shared secret between nginx and the generator; required in OIDC mode
+      # because the generator trusts identity headers that nginx sets
+      GENERATOR_TOKEN: ${GENERATOR_TOKEN:?GENERATOR_TOKEN must be set (openssl rand -hex 32)}
+      OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
+      PUBLIC_FOLDERS: ${PUBLIC_FOLDERS:-admin}
+
+  nginx:
+    # Same host port as before, when oauth2-proxy was the front door
+    ports: !override
+      - "${PORT:-4180}:8080"
+    environment:
+      GENERATOR_TOKEN: ${GENERATOR_TOKEN:?GENERATOR_TOKEN must be set (openssl rand -hex 32)}
+      # nginx faces clients directly: trust no X-Forwarded-For unless a
+      # reverse proxy is put in front (set its CIDR here, or "auto")
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
 
   # Redis stores session data server-side so the cookie stays small.
   # Without this, users with many OIDC groups exceed the 4KB cookie
@@ -33,6 +46,8 @@ services:
   redis:
     image: redis:7.4.6-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -43,7 +58,9 @@ services:
     image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.5
     command:
       - --http-address=0.0.0.0:4180
-      - --upstream=http://nginx:8080
+      # nginx asks oauth2-proxy (auth_request) rather than being proxied by
+      # it; the upstream is never used for content
+      - --upstream=static://202
       - --provider=oidc
       - --oidc-issuer-url=${OIDC_ISSUER_URL:?OIDC_ISSUER_URL must be set}
       - --client-id=${OIDC_CLIENT_ID:?OIDC_CLIENT_ID must be set}
@@ -71,11 +88,11 @@ services:
       - --silence-ping-logging=true
     volumes:
       - ./oauth2-proxy:/templates:ro
-    ports:
-      - "${PORT:-4180}:4180"
+    expose:
+      - "4180"
     depends_on:
-      nginx:
-        condition: service_started
       redis:
         condition: service_healthy
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true

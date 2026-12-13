@@ -21,6 +21,7 @@ from jinja2 import Environment, FileSystemLoader
 from watchdog.observers.polling import PollingObserver
 from watchdog.events import FileSystemEventHandler
 
+import access
 import shortlinks_server
 
 logging.basicConfig(
@@ -186,12 +187,29 @@ def build_context(content_dir: Path, site_title: str) -> dict:
         if not pages:
             pages = example_pages
 
+        acl = access.folder_acl(content_dir, folder.name)
+        if acl.mode in (access.GROUP, access.PRIVATE) and not os.environ.get(
+            "OIDC_ISSUER_URL", ""
+        ).strip():
+            # Only OIDC mode can tell users apart. Without it nginx serves the
+            # folder to anyone who has the URL; at least keep it off the index.
+            log.warning(
+                "%s/ is restricted (%s) in meta.json, but folder access is only "
+                "enforced in OIDC mode: its files are served without that check. "
+                "Leaving it out of the index.", folder.name, acl.mode,
+            )
+            continue
         categories.append(
             {
                 "title": meta.get("title", humanize(folder.name)),
                 "folder": folder.name,
                 "order": meta.get("order", 999),
                 "pages": pages,
+                # Access settings (OIDC mode); filtered per viewer at request time
+                "access": acl.mode,
+                "groups": sorted(acl.groups),
+                "users": sorted(acl.users),
+                "owner": acl.owner,
             }
         )
 
@@ -222,13 +240,27 @@ def build_context(content_dir: Path, site_title: str) -> dict:
     }
 
 
+# The watcher thread and the API (after an access change) both rebuild
+_render_lock = threading.Lock()
+
+
 def render_index(content_dir: Path, site_title: str) -> None:
+    with _render_lock:
+        _render_index(content_dir, site_title)
+
+
+def _render_index(content_dir: Path, site_title: str) -> None:
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATE_DIR)),
         autoescape=True,
     )
     template = env.get_template("index.html.j2")
     context = build_context(content_dir, site_title)
+    if context["auth_mode"] == "oidc":
+        # nginx serves a per-user index from the generator in OIDC mode; the
+        # file on disk is only a fallback, so it lists public folders only
+        shortlinks_server.set_index_context(context)
+        context = shortlinks_server.filter_context(context, None)
     output = template.render(**context)
     # Write then rename so nginx never serves a half-written index
     tmp_path = content_dir / INDEX_TMP_FILENAME
@@ -321,6 +353,7 @@ def main() -> None:
 
     # Start shortlinks HTTP server as a background daemon thread
     if not args.once:
+        shortlinks_server.set_rebuild_hook(lambda: render_index(content_dir, args.title))
         t = threading.Thread(
             target=shortlinks_server.start,
             args=(content_dir,),
