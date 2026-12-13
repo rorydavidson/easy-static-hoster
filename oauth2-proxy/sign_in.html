@@ -54,6 +54,31 @@
       flex-shrink: 0;
     }
 
+    /* Admin-uploaded logo; shown (and the default hidden) once it loads */
+    /* It is made for the dark navbar, so show it on the navbar colour */
+    .custom-logo {
+      width: auto;
+      height: auto;
+      max-width: 260px;
+      max-height: 56px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: #16162a;
+      object-fit: contain;
+    }
+
+    .logo-wrap.custom { flex-direction: column; }
+
+    .banner {
+      display: block;
+      max-width: min(560px, 90vw);
+      max-height: 200px;
+      margin: 0 auto 2rem;
+      object-fit: contain;
+    }
+
+    .banner[hidden], .custom-logo[hidden] { display: none; }
+
     .site-name {
       font-size: 1.4rem;
       font-weight: 700;
@@ -108,8 +133,13 @@
 </head>
 <body>
 
+  <!-- Optional landing banner and logo (/_branding/, set by an admin) -->
+  <img class="banner" src="/_branding/banner" alt="" hidden onload="this.hidden = false">
+
   <div class="card">
     <div class="logo-wrap">
+      <img class="logo custom-logo" src="/_branding/logo" alt="" hidden
+           onload="this.hidden = false; this.nextElementSibling.style.display = 'none'; this.parentNode.classList.add('custom')">
       <svg class="logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <rect x="4" y="18" width="56" height="40" rx="4" fill="#3b5bdb"/>
         <rect x="4" y="18" width="56" height="40" rx="4" fill="url(#g)" opacity="0.35"/>
