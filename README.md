@@ -161,6 +161,18 @@ You can also create folders directly on the filesystem — they appear on the in
 
 ---
 
+## Site logo and landing banner
+
+Admins can replace the built-in navbar logo and add an optional banner above the categories. Click **Branding** in the header (OIDC: members of `OIDC_ADMIN_GROUP` only; Basic Auth: the `BASIC_AUTH` user, who enters their credentials in the dialog).
+
+- **Navbar logo:** replaces the default folder icon next to the site title. **Remove** goes back to the default. It is drawn on the header colour, so a light logo on a transparent background works best.
+- **Landing banner:** none by default. Shown above the categories on the index and above the card on the OIDC sign-in page.
+- SVG, PNG, JPEG, WebP or GIF, up to 2 MB. Raster files must really be the type their name says. SVGs are rebuilt from an allowlist of drawing elements, so scripts, event handlers, `<foreignObject>`, `<style>` and links to anything outside the file are dropped; files with a DOCTYPE or entities are refused.
+- Files are stored in `content/.site/` (`logo.<ext>`, `banner.<ext>`). Without sign-in configured there is no Branding button, but you can drop files there by hand.
+- They are served publicly at `/_branding/logo` and `/_branding/banner` (so the sign-in page can show them, even in OIDC mode) with a CSP `sandbox`, so an SVG opened directly runs nothing. Nothing else in `.site/` is reachable. With `AUTH_GLOBAL=true` they are behind the site password like everything else.
+
+---
+
 ## Configuration
 
 Copy `.env.example` to `.env` and edit as needed:
@@ -283,6 +295,7 @@ Add a `meta.json` file to any folder to control how it appears on the index:
 - Rate limiting: 5 req/s per real client IP (burst 20), and 10 req/min (burst 10) on `/api/` to slow password guessing
 - No directory listing — the generated index is the only navigation
 - `meta.json`, `shortlinks.json` and temporary upload files are blocked from being served directly
+- Site logo and banner: only these two files are served from the private `content/.site/` folder, uploads are type-checked and SVGs sanitised, and they are served with a CSP sandbox
 - Nginx version not disclosed in headers or error pages
 - Both containers run as non-root users
 - **Upload auth (Basic Auth)**: credentials validated server-side on every request via `Authorization: Basic` header — the browser never issues a `WWW-Authenticate` challenge so credentials are never cached
@@ -493,6 +506,7 @@ easyhoster/
 │   ├── generate.py                 ← index builder + file watcher
 │   ├── shortlinks_server.py        ← /s/<code> redirects + upload, mkdir and access APIs
 │   ├── access.py                   ← per-folder access control (OIDC mode)
+│   ├── branding.py                 ← site logo/banner storage and upload checks
 │   ├── entrypoint.sh               ← fixes volume ownership, drops to non-root
 │   ├── templates/
 │   │   └── index.html.j2           ← index page template

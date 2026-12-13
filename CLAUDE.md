@@ -40,7 +40,8 @@ content/
 - `nginx/Dockerfile` — minimal nginx:alpine image, non-root user
 - `generator/generate.py` — directory walker + Jinja2 renderer + watchdog watcher
 - `generator/access.py` — per-folder access control (OIDC mode): ACLs from `meta.json`, identity from oauth2-proxy
-- `generator/shortlinks_server.py` — Flask API: short links, upload, mkdir, `/api/access`; internal `/_index` (per-user index) and `/_authz` (nginx `auth_request` target)
+- `generator/branding.py` — site logo/banner (admin uploads): type checks, SVG allowlist sanitiser, storage in `content/.site/`
+- `generator/shortlinks_server.py` — Flask API: short links, upload, mkdir, `/api/access`, `/api/branding/<logo|banner>` (POST/DELETE, admins); internal `/_index` (per-user index) and `/_authz` (nginx `auth_request` target)
 - `generator/templates/index.html.j2` — index page template (no external deps)
 - `generator/requirements.txt` — watchdog, jinja2, flask, waitress (keep minimal); test-only deps in `requirements-dev.txt`
 - `oauth2-proxy/sign_in.html` — branded OIDC sign-in page (Go template)
@@ -57,6 +58,7 @@ content/
 - **Folder access (OIDC mode only)** in `meta.json`: `"access"` is `public` | `authenticated` (default) | `group` (with `"groups": [...]`) | `private` (with `"users": [...]`); `"owner"` may change it. Admins (`OIDC_ADMIN_GROUP`) see and manage everything. Fails closed on malformed values. Outside OIDC mode, group/private folders are left off the index (with a warning) but still served.
 - Files at the content root (other than `index.html`) are not shown in the index.
 - Dot-files are never listed (nginx never serves them). A page that is a symlink into another folder is listed under its own folder by filename, not by the target's `<title>`, which that folder's viewers may not be allowed to see.
+- **Site branding:** `content/.site/logo.<ext>` replaces the built-in navbar logo; `content/.site/banner.<ext>` (optional, none by default) is shown above the categories and on the OIDC sign-in page. Uploaded via the header's Branding button (OIDC admins / the Basic Auth user). nginx serves only these two, publicly, at `/_branding/logo` and `/_branding/banner` (try_files order = `branding.EXTENSIONS`); the rest of `.site/` is never served. `_branding` is a reserved folder name.
 - Subdirectories deeper than one level are ignored.
 
 ## Running

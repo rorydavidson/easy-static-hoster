@@ -22,6 +22,7 @@ from watchdog.observers.polling import PollingObserver
 from watchdog.events import FileSystemEventHandler
 
 import access
+import branding
 import shortlinks_server
 
 logging.basicConfig(
@@ -248,6 +249,11 @@ def build_context(content_dir: Path, site_title: str) -> dict:
         ),
         "header_color": os.environ.get("HEADER_COLOR", "").strip(),
         "open_new_tab": os.environ.get("OPEN_NEW_TAB", "true").strip().lower() != "false",
+        # Admin-uploaded branding ("" = built-in logo / no banner)
+        "site_logo": branding.public_url(content_dir, "logo"),
+        "site_banner": branding.public_url(content_dir, "banner"),
+        # Who may change it; OIDC narrows this to admins per viewer
+        "can_brand": bool(os.environ.get("BASIC_AUTH", "").strip()),
         # Provider logout URL for federated sign-out; "" means local sign-out only
         "oidc_logout_url": oidc_logout_url(),
     }

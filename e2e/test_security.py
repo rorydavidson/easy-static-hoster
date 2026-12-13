@@ -102,6 +102,44 @@ def test_config_and_dotfiles_never_served(cookies, path, viewer):
     assert b'"fin"' not in resp.body
 
 
+# ── Site branding: two public images, nothing else from .site/ ─────────────
+
+def test_branding_logo_is_public(cookies):
+    assert_served(raw_request("/_branding/logo"), ".site/logo.png")
+    assert raw_request("/_branding/banner").status == 404   # none uploaded
+
+
+@pytest.mark.parametrize("path", [
+    "/.site/notes.txt",
+    "/.site/logo.png",
+    "/%2esite/notes.txt",
+    "/_branding/notes.txt",
+    "/_branding/notes",
+    "/_branding/../.site/notes.txt",
+    "/_branding/%2e%2e/.site/notes.txt",
+    "/_branding/logo/../../.site/notes.txt",
+    "/_branding/logo/../../finance-reports/q3.html",
+    "/_branding/..%2ffinance-reports%2fq3.html",
+    "/_branding/banner.html",
+])
+def test_branding_exposes_nothing_else(cookies, path):
+    for viewer in ("anon", "carol"):
+        resp = raw_request(path, cookie=cookies[viewer])
+        if path.endswith("q3.html") and viewer == "carol":
+            continue   # carol may read q3 by its normalised path; covered by the matrix
+        assert resp.status in (400, 403, 404), f"{viewer} {path}: {resp.status}"
+        for name in (".site/notes.txt", ".site/banner.html", "finance-reports/q3.html"):
+            assert marker(name).encode() not in resp.body, f"{viewer} {path}: leaked {name}"
+
+
+def test_non_admin_cannot_change_branding(cookies):
+    resp = raw_request("/api/branding/logo", method="POST", cookie=cookies["bob"],
+                       headers={"X-Filename": "logo.png", "Content-Type": "image/png"},
+                       body=b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+    assert resp.status == 403, resp.status
+    assert marker(".site/logo.png") in (CONTENT / ".site" / "logo.png").read_text()
+
+
 # ── Path traversal and encoding tricks ───────────────────────────────────────
 
 TARGET = "finance-reports/q3.html"

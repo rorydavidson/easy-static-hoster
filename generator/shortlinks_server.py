@@ -8,6 +8,10 @@ POST /api/upload       → upload an HTML file to an existing category folder
                          (only active when BASIC_AUTH env var is set)
 POST /api/mkdir        → create a category folder
 POST /api/access       → change a folder's access (OIDC; admins and owners)
+POST /api/branding/<logo|banner>   → upload the navbar logo or landing banner
+DELETE /api/branding/<logo|banner> → remove it (navbar falls back to the default)
+                         (admins: OIDC_ADMIN_GROUP in OIDC mode, the
+                         BASIC_AUTH user in Basic Auth mode)
 
 OIDC mode only, reached through nginx (never directly; GENERATOR_TOKEN):
 GET  /_index           → the index, filtered to the categories the viewer
@@ -31,6 +35,7 @@ from jinja2 import Environment, FileSystemLoader
 from markupsafe import escape
 
 import access
+import branding
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +76,7 @@ def _public_policy() -> str:
 
 # Top-level names nginx routes elsewhere (/api/, /s/, oauth2-proxy's /oauth2/),
 # so a category with one of these names could never be browsed
-_RESERVED_FOLDERS = {"api", "s", "oauth2"}
+_RESERVED_FOLDERS = {"api", "s", "oauth2", "_branding"}
 
 # Serialises read-modify-write of shortlinks.json across waitress threads
 _shortlinks_lock = threading.Lock()
@@ -145,6 +150,7 @@ def filter_context(context: dict, identity: "access.Identity | None") -> dict:
     filtered["is_admin"] = bool(identity and identity.is_admin)
     filtered["admin_group"] = access.admin_group()
     filtered["public_folders"] = _public_policy()
+    filtered["can_brand"] = bool(identity and identity.is_admin)
     # Anonymous visitors get a read-only index
     filtered["upload_enabled"] = context["upload_enabled"] and identity is not None
     return filtered
@@ -492,6 +498,65 @@ def handle_access():
     _rebuild_now()
     return jsonify({"ok": True, "access": acl.mode, "groups": sorted(acl.groups),
                     "users": sorted(acl.users)})
+
+
+def _check_branding_admin():
+    """None if the caller may change site branding, else an error response.
+
+    OIDC: members of OIDC_ADMIN_GROUP only. Basic Auth: the BASIC_AUTH user,
+    who already manages everything. No auth: nobody (edit content/.site/).
+    """
+    if not _UPLOAD_ENABLED:
+        return jsonify({"error": "branding changes need sign-in to be configured"}), 403
+    if _OIDC_MODE:
+        identity = _api_identity()
+        if identity is None:
+            return jsonify({"error": "invalid credentials"}), 401
+        if not identity.is_admin:
+            return jsonify({"error": "only admins can change the site logo and banner"}), 403
+        return None
+    if not _check_upload_auth():
+        return jsonify({"error": "invalid credentials"}), 401
+    return None
+
+
+@app.route('/api/branding/<kind>', methods=['POST', 'DELETE'])
+def handle_branding(kind):
+    """Upload (POST, raw body + X-Filename) or remove (DELETE) a logo/banner."""
+    denied = _check_branding_admin()
+    if denied is not None:
+        return denied
+    if kind not in branding.KINDS:
+        return jsonify({"error": "unknown branding item"}), 404
+
+    if request.method == 'DELETE':
+        try:
+            removed = branding.remove(CONTENT_DIR, kind)
+        except Exception as exc:
+            log.error("Failed to remove %s: %s", kind, exc)
+            return jsonify({"error": "failed to remove"}), 500
+        if removed:
+            log.info("Site %s removed", kind)
+            _rebuild_now()
+        return jsonify({"ok": True, "removed": removed})
+
+    filename = os.path.basename(unquote(request.headers.get("X-Filename", "").strip()))
+    if request.content_length is None or request.content_length == 0:
+        return jsonify({"error": "empty file"}), 400
+    if request.content_length > branding.MAX_BYTES:
+        mb = branding.MAX_BYTES // 1024 // 1024
+        return jsonify({"error": f"image too large (max {mb} MB)"}), 400
+    try:
+        branding.save(CONTENT_DIR, kind, filename, request.get_data())
+    except branding.BrandingError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        log.error("Failed to save %s: %s", kind, exc)
+        return jsonify({"error": "failed to save"}), 500
+
+    log.info("Site %s updated (%s)", kind, filename)
+    _rebuild_now()
+    return jsonify({"ok": True, "url": branding.public_url(CONTENT_DIR, kind)})
 
 
 @app.route('/_index', methods=['GET'])

@@ -203,6 +203,12 @@ def content() -> Path:
     # Symlinks from a public folder into a restricted one
     (pub / "sneaky.html").symlink_to("../finance-reports/q3.html")
     (pub / "sneaky-dir").symlink_to("../finance-reports")
+    # Site branding: only /_branding/logo and /_branding/banner are public
+    site = CONTENT / ".site"
+    site.mkdir()
+    (site / "logo.png").write_text(marker(".site/logo.png"))
+    (site / "notes.txt").write_text(marker(".site/notes.txt"))
+    (site / "banner.html").write_text(page(".site/banner.html"))
     # Content root: config, dotfiles and a stray page
     (CONTENT / ".env").write_text(marker(".env"))
     (CONTENT / ".git").mkdir()
