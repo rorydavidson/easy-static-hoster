@@ -146,6 +146,18 @@ In OIDC mode, the oauth2-proxy session cookie handles authentication transparent
 
 ---
 
+## Deleting files
+
+When upload is available, each page row also has a **bin** icon. Clicking it asks for confirmation (and, in Basic Auth mode, credentials), then:
+
+- moves the file to `CONTENT_DIR/.trash/<UTC timestamp>/<folder>/<file>` rather than erasing it, so a mistake can be undone by moving it back
+- removes any short link pointing at it
+- rebuilds the index
+
+In OIDC mode only admins and the folder's owner see the button and may delete; others get 403 (or 404 if they cannot see the folder). A symlink is deleted as a link; its target is untouched. `.trash` is never served by nginx and never listed, but **it is not emptied automatically** — clear it out with a cron job if disk matters, e.g. `find /data/reports/.trash -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf {} +`.
+
+---
+
 ## Creating categories
 
 When authentication is configured (`BASIC_AUTH` or OIDC), a **+ New category** button appears in the top-right of the header.
@@ -369,7 +381,7 @@ Each category has one of four access levels. Admins and the folder's owner chang
 | **Only me** | `"access": "private", "users": ["alice@example.com"]` | The listed users (matched on email or username, case-insensitive) |
 | **Groups** | `"access": "group", "groups": ["finance"]` | Members of any listed group |
 | **Signed-in users** | `"access": "authenticated"` (or no `access` key) | Anyone who can sign in (in `OIDC_ALLOWED_GROUP`) — the default, and how every folder behaved before |
-| **Public** | `"access": "public"` | Anyone with the link, no sign-in. The index shows public folders to anonymous visitors, with a **Sign in** button |
+| **Public** | `"access": "public"` | Anyone with the link, no sign-in. Signed-out visitors see the sign-in page, which lists public folders below the **Sign in** button as collapsible sections |
 
 - **Admins** (members of `OIDC_ADMIN_GROUP`) can see every folder and change any folder's access.
 - **Owners**: a folder created with **New category** records its creator as `owner`. The owner can always open it (so they can't lock themselves out) and can change its access. Folders created on the filesystem have no owner until an admin sets their access.
@@ -377,6 +389,7 @@ Each category has one of four access levels. Admins and the folder's owner chang
 - **Public folders** are restricted by `PUBLIC_FOLDERS`: `admin` (default — only admins can make a folder public), `owner` (owners too) or `off` (never). Pages in public folders get the hosted-page sandbox (see [Security](#security)) because they need no session cookie.
 - Group names match with or without Keycloak's leading `/` (`/finance` = `finance`). Matching is exact: membership of `/finance/team` does **not** grant `/finance`.
 - A `meta.json` that cannot be parsed, an unknown access value, or a group/private folder with an empty list locks the folder to admins until it is fixed.
+- **Landing page**: a signed-out visitor to `/` always gets the sign-in page. It fetches `/api/public` (no session needed) and lists each public folder collapsed, with its page count; expanding one shows its pages. Nothing is shown when there are no public folders. A file that is a symlink into another folder is never listed, so a public folder cannot leak the title of a restricted page.
 - Short links into a folder behave like its files: anonymous visitors are asked to sign in, and users without access get "not found".
 - Access is only enforced in OIDC mode. In other modes, folders set to group or private are left off the index and a warning is logged, but their files are still served to anyone with the URL.
 

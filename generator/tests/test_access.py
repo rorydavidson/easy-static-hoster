@@ -288,9 +288,8 @@ def test_index_filtered_per_user(client, content, cookie_identity, monkeypatch):
         cookie(client, who)
         return client.get("/_index", headers={"X-Generator-Token": TOKEN}, **kw)
 
-    anon = index().get_data(as_text=True)
-    assert 'href="/pub/page.html"' in anon and 'href="/open/page.html"' not in anon
-    assert index(query_string={"signin": "1"}).status_code == 401
+    # Anonymous visitors land on the sign-in page, which lists public folders
+    assert index().status_code == 401
 
     bob = index("bob")
     assert bob.headers["Cache-Control"] == "private, no-store"
@@ -449,3 +448,81 @@ def test_identity_logged_once_per_change(caplog):
     assert len(lines) == 2
     assert "bob@example.com: groups [sales, users], admin: no" in lines[0]
     assert "admin: yes" in lines[1]
+
+
+def test_public_folders_endpoint(client, content, monkeypatch):
+    shortlinks_server.set_index_context(_context(content))
+    r = client.get("/api/public", headers={"X-Generator-Token": TOKEN})
+    assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
+    cats = r.get_json()["categories"]
+    assert [c["title"] for c in cats] == ["Pub"]
+    assert cats[0]["pages"][0]["path"] == "pub/page.html"
+    assert "folder" not in cats[0] and "owner" not in cats[0]   # nothing extra leaks
+    assert client.get("/api/public").status_code == 404           # token required
+    monkeypatch.setattr(shortlinks_server, "_OIDC_MODE", False)
+    assert client.get("/api/public", headers={"X-Generator-Token": TOKEN}).status_code == 404
+
+
+def _delete(client, identity, path):
+    return client.post("/api/delete", headers=as_user(identity), json={"path": path})
+
+
+def test_delete_oidc_permissions_and_trash(client, content):
+    (content / "shortlinks.json").write_text(json.dumps({"o": "owned/page.html", "x": "pub/page.html"}))
+    # Bob owns "owned": he can delete there
+    assert _delete(client, BOB, "owned/page.html").status_code == 200
+    assert not (content / "owned" / "page.html").exists()
+    trashed = list((content / ".trash").glob("*/owned/page.html"))
+    assert len(trashed) == 1
+    assert json.loads((content / "shortlinks.json").read_text()) == {"x": "pub/page.html"}
+    # Not his folder (no owner) / cannot see / admin can
+    assert _delete(client, BOB, "open/page.html").status_code == 403
+    assert _delete(client, BOB, "fin/page.html").status_code == 404
+    assert _delete(client, CAROL, "fin/page.html").status_code == 200
+    assert _delete(client, None, "open/page.html").status_code == 401
+
+
+@pytest.mark.parametrize("path", [
+    "../etc/passwd", "open/../pub/page.html", "open/meta.json", "open", "open/sub/page.html",
+    ".trash/x/page.html", "open/.hidden.html", "nope/page.html", "open/missing.html", "",
+])
+def test_delete_rejects_bad_paths(client, content, path):
+    (content / "open" / "meta.json").write_text("{}")
+    assert _delete(client, CAROL, path).status_code in (400, 404)
+    assert (content / "open" / "meta.json").exists()
+
+
+def test_delete_symlink_removes_link_only(client, content):
+    os.symlink("../fin/page.html", content / "pub" / "link.html")
+    assert _delete(client, CAROL, "pub/link.html").status_code == 200
+    assert (content / "fin" / "page.html").exists()
+
+
+def test_delete_basic_auth(client, content, monkeypatch):
+    import base64
+    monkeypatch.setattr(shortlinks_server, "_OIDC_MODE", False)
+    monkeypatch.setenv("BASIC_AUTH", "admin:secret")
+    good = {"Authorization": "Basic " + base64.b64encode(b"admin:secret").decode()}
+    bad = {"Authorization": "Basic " + base64.b64encode(b"admin:nope").decode()}
+    assert client.post("/api/delete", headers=bad, json={"path": "open/page.html"}).status_code == 401
+    assert client.post("/api/delete", headers=good, json={"path": "open/page.html"}).status_code == 200
+    monkeypatch.setattr(shortlinks_server, "_UPLOAD_ENABLED", False)
+    assert client.post("/api/delete", headers=good, json={"path": "pub/page.html"}).status_code == 403
+
+
+def test_delete_button_only_for_managers(client, content, cookie_identity, monkeypatch):
+    import generate
+    monkeypatch.setenv("OIDC_ISSUER_URL", "https://idp.invalid")
+    monkeypatch.setattr(generate, "oidc_logout_url", lambda: "")
+    shortlinks_server.set_index_context(_context(content))
+    cookie(client, "bob")
+    html = client.get("/_index", headers={"X-Generator-Token": TOKEN}).get_data(as_text=True)
+    assert 'class="edit-link-btn delete-btn"\n                  data-path="owned/page.html"' in html
+    assert 'data-path="open/page.html" data-title' not in html
+
+
+def test_symlink_into_other_folder_not_listed(content):
+    import generate
+    os.symlink("../fin/page.html", content / "pub" / "link.html")
+    pub = next(c for c in generate.build_context(content, "T")["categories"] if c["folder"] == "pub")
+    assert [p["path"] for p in pub["pages"]] == ["pub/page.html"]
