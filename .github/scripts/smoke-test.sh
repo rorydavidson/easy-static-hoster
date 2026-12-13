@@ -38,7 +38,9 @@ expect_match() {  # <label> <grep -i pattern> <curl args...>
     if curl -s "$@" | grep -qi "$pattern"; then pass "$label"; else fail "$label"; fi
 }
 
-mkdir -p "$CONTENT_DIR/reports"
+mkdir -p "$CONTENT_DIR/reports" "$CONTENT_DIR/.site"
+# Anything in .site/ other than the logo and banner must stay private
+echo "admin only" >"$CONTENT_DIR/.site/notes.txt"
 printf '<html><head><title>Smoke Report</title></head><body>hi</body></html>\n' \
     >"$CONTENT_DIR/reports/smoke-report.html"
 
@@ -86,6 +88,28 @@ before=$(rebuilds)
 sleep 6
 after=$(rebuilds)
 if [ "$before" = "$after" ]; then pass "generator settles"; else fail "generator settles ($before -> $after rebuilds while idle)"; fi
+
+# Site logo: an admin upload is served publicly at /_branding/logo, cleaned
+# of script and locked down by CSP; nothing else in .site/ is reachable
+expect_status "no logo by default"     404 "$BASE/_branding/logo"
+printf '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script><rect width="4" height="4"/></svg>' \
+    >"$CONTENT_DIR.svg"
+expect_status "logo upload needs auth" 401 -H 'X-Filename: logo.svg' \
+    --data-binary "@$CONTENT_DIR.svg" "$BASE/api/branding/logo"
+expect_status "logo upload"            200 -u "$CREDS" -H 'X-Filename: logo.svg' \
+    --data-binary "@$CONTENT_DIR.svg" "$BASE/api/branding/logo"
+rm -f "$CONTENT_DIR.svg"
+expect_status "logo served"            200 "$BASE/_branding/logo"
+expect_match  "logo is SVG"            "content-type: image/svg+xml" -I "$BASE/_branding/logo"
+expect_match  "logo CSP sandbox"       "content-security-policy: default-src 'none'; style-src 'unsafe-inline'; sandbox" -I "$BASE/_branding/logo"
+if curl -s "$BASE/_branding/logo" | grep -qiE "script|onload"; then fail "logo sanitised"; else pass "logo sanitised"; fi
+expect_match  "index shows logo"       '/_branding/logo?v=' "$BASE/"
+expect_status "stored file not direct" 404 "$BASE/.site/logo.svg"
+expect_status "other .site file"       404 "$BASE/.site/notes.txt"
+expect_status "other branding name"    404 "$BASE/_branding/notes.txt"
+expect_status "no banner by default"   404 "$BASE/_branding/banner"
+expect_status "logo removed"           200 -u "$CREDS" -X DELETE "$BASE/api/branding/logo"
+expect_status "default logo again"     404 "$BASE/_branding/logo"
 
 # Last, as it exhausts this client's API allowance
 expect_status "bad credentials rejected" 401 -u smoke:wrong \
