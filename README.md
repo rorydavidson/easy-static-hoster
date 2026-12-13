@@ -469,13 +469,23 @@ docker compose build && docker compose up -d
 
 ### Tests and CI
 
-Every pull request runs `.github/workflows/ci.yml`: the Python tests, shellcheck and `docker compose config` on every overlay, both image builds, an `nginx -t` check of each auth mode, and a smoke test of the running stack. The last two are plain scripts you can run locally after building:
+Every pull request runs `.github/workflows/ci.yml`: the Python tests, shellcheck and `docker compose config` on every overlay, both image builds, an `nginx -t` check of each auth mode, a smoke test of the running stack, and an end-to-end security suite. The last three are plain scripts you can run locally after building:
 
 ```bash
 docker compose build
 sh .github/scripts/check-nginx-modes.sh rorydavidson/easy-static-hoster-nginx:latest
 sh .github/scripts/smoke-test.sh
+sh .github/scripts/e2e-security.sh            # extra args go to pytest, e.g. -k traversal
 ```
+
+The security suite (`e2e/`) starts the stack in OIDC mode against a throwaway Keycloak with four users (one per finance and support group, an admin, and one outside `OIDC_ALLOWED_GROUP`) and checks, by content and not only status code, that:
+
+- private, group-restricted, admin-only and malformed-ACL folders are served only to the right people, and never to anonymous visitors;
+- `meta.json`, `shortlinks.json`, dot-files and temp files are never served, to anyone;
+- path traversal, encoding tricks and symlinks cannot reach a restricted file or leave the content root;
+- the index and short links reveal nothing about folders the viewer cannot open;
+- forged identity headers, and requests that bypass nginx to reach the generator, are refused;
+- after files or folders are moved, renamed or swapped, or a `meta.json` is changed, visibility follows the folder the file is in now.
 
 ---
 

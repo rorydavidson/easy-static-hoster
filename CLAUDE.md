@@ -45,6 +45,7 @@ content/
 - `generator/templates/index.html.j2` — index page template (no external deps)
 - `generator/requirements.txt` — watchdog, jinja2, flask, waitress (keep minimal); test-only deps in `requirements-dev.txt`
 - `oauth2-proxy/sign_in.html` — branded OIDC sign-in page (Go template)
+- `e2e/` — end-to-end security suite: Keycloak realm, compose overlay and pytest runner; run with `.github/scripts/e2e-security.sh`
 
 ## Content Rules
 
@@ -56,6 +57,7 @@ content/
 - **`meta.json` in a folder** (optional): `{ "title": "Custom Name", "order": 1, "hidden": false }`. `hidden` only removes the category from the index; its files are still served.
 - **Folder access (OIDC mode only)** in `meta.json`: `"access"` is `public` | `authenticated` (default) | `group` (with `"groups": [...]`) | `private` (with `"users": [...]`); `"owner"` may change it. Admins (`OIDC_ADMIN_GROUP`) see and manage everything. Fails closed on malformed values. Outside OIDC mode, group/private folders are left off the index (with a warning) but still served.
 - Files at the content root (other than `index.html`) are not shown in the index.
+- Dot-files are never listed (nginx never serves them). A page that is a symlink into another folder is listed under its own folder by filename, not by the target's `<title>`, which that folder's viewers may not be allowed to see.
 - **Site branding:** `content/.site/logo.<ext>` replaces the built-in navbar logo; `content/.site/banner.<ext>` (optional, none by default) is shown above the categories and on the OIDC sign-in page. Uploaded via the header's Branding button (OIDC admins / the Basic Auth user). nginx serves only these two, publicly, at `/_branding/logo` and `/_branding/banner` (try_files order = `branding.EXTENSIONS`); the rest of `.site/` is never served. `_branding` is a reserved folder name.
 - Subdirectories deeper than one level are ignored.
 
@@ -111,6 +113,7 @@ docker compose build && docker compose up -d
 - Optional Basic Auth gates the entire site with a single env var
 - Optional OIDC/SSO auth via oauth2-proxy (Keycloak, Google, Azure AD, any OIDC provider)
 - `BASIC_AUTH` and `OIDC_ISSUER_URL` are mutually exclusive — setting both is an error
+- `e2e/` proves the above end to end in CI (OIDC + real Keycloak): add a case there for any change to access rules, nginx locations or path handling
 
 ## Authentication Modes
 
