@@ -657,3 +657,11 @@ def test_restriction_state_file_is_a_dot_file(content):
     state = content / access.STATE_FILENAME
     assert state.name.startswith(".")
     assert "fin" in json.loads(state.read_text())["restricted"]
+
+
+def test_write_failure_explains_ownership():
+    with app.app_context():
+        body, status = shortlinks_server._write_failed(PermissionError("x"), "failed to save")
+        assert status == 500 and "chown" in body.get_json()["error"]
+        body, status = shortlinks_server._write_failed(OSError("disk"), "failed to save")
+        assert body.get_json()["error"] == "failed to save"

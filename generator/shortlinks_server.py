@@ -190,6 +190,25 @@ def save_shortlinks(links: dict) -> None:
     tmp.rename(links_file)
 
 
+def _write_failed(exc: Exception, message: str):
+    """500 for a failed write; says what to do when it is file ownership.
+
+    The generator runs as uid 1000 and takes ownership of CONTENT_DIR only
+    when it starts, so folders copied in later (scp, rsync) by another
+    user cannot be changed from the UI until their owner is fixed.
+    """
+    if isinstance(exc, PermissionError):
+        uid = os.getuid() if hasattr(os, "getuid") else 1000
+        log.error("Permission denied writing to the content directory: run "
+                  "`chown -R %d:%d` on CONTENT_DIR on the host (or restart the "
+                  "generator, which does it at startup)", uid, uid)
+        return jsonify({"error": f"{message}: the server cannot write to this folder. "
+                                 f"Ask an administrator to give uid {uid} ownership of the "
+                                 f"content directory (chown -R {uid}:{uid}) or restart the "
+                                 f"generator."}), 500
+    return jsonify({"error": message}), 500
+
+
 def _internal_request_ok() -> bool:
     """In OIDC mode, require the shared secret nginx adds, when one is set."""
     if not _GENERATOR_TOKEN:
@@ -384,7 +403,7 @@ def handle_upload():
         tmp.rename(dest)
     except Exception as exc:
         log.error("Upload write failed: %s", exc)
-        return jsonify({"error": "failed to save file"}), 500
+        return _write_failed(exc, "failed to save file")
 
     verb = "Replaced" if existed else "Uploaded"
     log.info("%s %s in %s/", verb, filename, folder)
@@ -491,7 +510,7 @@ def handle_delete():
         os.replace(target, trash_dir / filename)
     except Exception as exc:
         log.error("Delete of %s failed: %s", rel, exc)
-        return jsonify({"error": "failed to delete"}), 500
+        return _write_failed(exc, "failed to delete")
 
     _repoint_shortlinks(rel, None)
 
@@ -571,7 +590,7 @@ def handle_move():
             os.rename(source, dest)
         except Exception as exc:
             log.error("Move of %s to %s failed: %s", src_rel, dst_rel, exc)
-            return jsonify({"error": "failed to move the file"}), 500
+            return _write_failed(exc, "failed to move the file")
 
     _repoint_shortlinks(src_rel, dst_rel)
     log.info("Moved %s to %s by %s", src_rel, dst_rel, who)
@@ -613,7 +632,7 @@ def handle_mkdir():
         folder_path.mkdir(parents=False, exist_ok=False)
     except Exception as exc:
         log.error("mkdir failed: %s", exc)
-        return jsonify({"error": "failed to create category"}), 500
+        return _write_failed(exc, "failed to create category")
 
     if _OIDC_MODE:
         identity = _api_identity()
@@ -684,7 +703,7 @@ def handle_access():
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         log.error("Failed to write access for %s/: %s", folder, exc)
-        return jsonify({"error": "failed to save"}), 500
+        return _write_failed(exc, "failed to save")
 
     log.info("Access for %s/ set to %s by %s", folder, mode, identity.principal)
     _rebuild_now()
