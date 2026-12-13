@@ -39,8 +39,9 @@ content/
 - `nginx/nginx.conf` — security headers, rate limiting, file serving rules
 - `nginx/Dockerfile` — minimal nginx:alpine image, non-root user
 - `generator/generate.py` — directory walker + Jinja2 renderer + watchdog watcher
+- `generator/branding.py` — admin-set navbar logo and landing banner, stored in `CONTENT_DIR/.branding/`, served by nginx at `/_branding/` (no auth, sandbox CSP)
 - `generator/access.py` — per-folder access control (OIDC mode): ACLs from `meta.json`, identity from oauth2-proxy
-- `generator/shortlinks_server.py` — Flask API: short links, upload, mkdir, delete, `/api/access`, `/api/public`; internal `/_index` (per-user index) and `/_authz` (nginx `auth_request` target)
+- `generator/shortlinks_server.py` — Flask API: short links, upload, mkdir, move, delete, branding, `/api/access`, `/api/public`; internal `/_index` (per-user index) and `/_authz` (nginx `auth_request` target)
 - `generator/templates/index.html.j2` — index page template (no external deps)
 - `generator/requirements.txt` — watchdog, jinja2, flask, waitress (keep minimal); test-only deps in `requirements-dev.txt`
 - `oauth2-proxy/sign_in.html` — branded OIDC sign-in page (Go template)
@@ -56,7 +57,8 @@ content/
 - **Folder access (OIDC mode only)** in `meta.json`: `"access"` is `public` | `authenticated` (default) | `group` (with `"groups": [...]`) | `private` (with `"users": [...]`); `"owner"` may change it. Admins (`OIDC_ADMIN_GROUP`) see and manage everything. Fails closed on malformed values. Outside OIDC mode, group/private folders are left off the index (with a warning) but still served.
 - Files at the content root (other than `index.html`) are not shown in the index.
 - Symlinked `.html` files that resolve into another top-level folder are not listed (prevents title leaks across ACLs).
-- Dot-folders (e.g. `.trash`, where deleted files go) are ignored by the generator and denied by nginx.
+- Dot-folders (e.g. `.trash`, where deleted files go) are ignored by the generator and denied by nginx. `.branding/` is the one exception nginx serves, and only its `logo.*`/`banner.*` images, at `/_branding/`.
+
 - Subdirectories deeper than one level are ignored.
 
 ## Running
@@ -136,6 +138,8 @@ In OIDC mode nginx is the front door on the configured `PORT` (default 4180) and
 - Hosted files (`location /`): `auth_request /_authz` → generator, which reads the folder ACL and (unless public) asks oauth2-proxy for the cookie's identity (cached 30 s). 401 → oauth2-proxy sign-in page (`error_page 401 =403 /oauth2/sign_in`). `X-Folder-Access: public` makes nginx apply the CSP sandbox.
 - `/` and `/index.html`: proxied to the generator's `/_index`, rendered per viewer from the cached context. Anonymous viewers get 401 → sign-in page, which lists public folders (collapsed) from `/api/public` (no `auth_request`; token-gated, public folders only). The `index.html` file on disk lists public folders only.
 - `/api/delete`: admins and folder owners only; files are moved to `CONTENT_DIR/.trash/<stamp>/` (never served, never listed, not auto-purged).
+- `/api/move`: rename and/or move to another category. Manage rights on the source, access on the destination; same type, no overwrite; short links follow.
+- `/api/branding/<logo|banner>` (+ `/remove`): admins only (Basic Auth: the credential holder). `/api/public` also returns the branding URLs and `header_color` for the sign-in page.
 - `/s/<code>`: generator checks the target folder's access with the cookie.
 
 The generated snippets (`api_auth.conf`, `oidc_auth_location.conf`, `index_location.conf`, `content_auth.conf`, `generator_token.conf`, `signin_redirect.conf`) are written by `nginx/entrypoint.sh` and are empty or static-file defaults outside OIDC mode.
@@ -148,6 +152,11 @@ The generated snippets (`api_auth.conf`, `oidc_auth_location.conf`, `index_locat
 - Generator regenerates immediately at startup, then on any `created`/`deleted`/`modified` event in the content dir
 - To test the generator independently: `python generator/generate.py --content ./content --output ./content/index.html --title "Test"`
 
+## Security tests
+
+- `generator/tests/test_security.py` — access decisions for every persona, file type and path spelling; listings; token checks; write APIs.
+- `.github/scripts/security-test.sh` — the same end to end through real nginx (OIDC overlay plus the `.github/scripts/security/` oauth2-proxy stub); runs in CI. Every protected file holds a `SECRET-…` marker that must never appear in a response to someone without access. Extend both when adding a route or a way to read files.
+
 ## Adding Content
 
 1. Create a folder inside `CONTENT_DIR` for a new category (if needed)
@@ -159,4 +168,4 @@ The generated snippets (`api_auth.conf`, `oidc_auth_location.conf`, `index_locat
 - Not a CMS — no editing interface
 - Not a web app framework — no server-side rendering of content files
 - Not a CDN — designed for internal/team use, not public traffic at scale
-- Not a file manager — upload, new category and delete (to `.trash`) only; no rename, move or edit. Bulk work is done via filesystem/scp/rsync
+- Not a file manager — upload, new category, rename/move and delete (to `.trash`) only; no editing, no nested folders. Bulk work is done via filesystem/scp/rsync

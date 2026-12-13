@@ -86,6 +86,8 @@ page root.html SECRET-root-page                             # content root: sign
 page .trash/20260101T000000Z/fin/page.html SECRET-trash-page
 printf 'SECRET-tmp\n' >"$CONTENT_DIR/fin/page.html.upload_tmp"
 printf 'SECRET-dot\n' >"$CONTENT_DIR/.env"
+page .branding/planted.html SECRET-branding-planted         # only logo.*/banner.* are served
+printf 'SECRET-branding-tmp\n' >"$CONTENT_DIR/.branding/logo.png.tmp"
 printf '{"finlink": "fin/page.html", "alicelink": "/alice/page.html", "publink": "pub/page.html"}\n' \
     >"$CONTENT_DIR/shortlinks.json"
 
@@ -107,7 +109,7 @@ fetch() {
         forged) set -- -b "_easyhoster_oidc=carol\"; admin=1" "$@" ;;
         *)      set -- -b "_easyhoster_oidc=$who" "$@" ;;
     esac
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    for _ in $(seq 30); do
         status=$(curl -s --path-as-is -D "$WORK/hdr" -o "$WORK/body" -w '%{http_code}' "$@" || true)
         [ -n "$status" ] || status=000
         [ "$status" != 429 ] && break
@@ -180,6 +182,9 @@ emptygrp/page.html|SECRET-emptygrp-page|carol
 fin/page.html.upload_tmp|SECRET-tmp|
 .env|SECRET-dot|
 bad/meta.json|SECRET-bad-meta|
+.branding/planted.html|SECRET-branding-planted|
+_branding/planted.html|SECRET-branding-planted|
+_branding/logo.png.tmp|SECRET-branding-tmp|
 shortlinks.json|alicelink|
 EOF
 }
@@ -302,7 +307,24 @@ else
     fail "fin access was changed"
 fi
 
-# ── 6. The generator can't be asked directly, bypassing nginx ────────────────
+# ── 6. Branding: anyone may see the logo, only admins may change it ────────
+printf '<svg xmlns="http://www.w3.org/2000/svg"><rect width="9" height="9"/></svg>' >"$WORK/logo.svg"
+expect_api bob 403 "upload site logo" -H 'X-Filename: logo.svg' --data-binary "@$WORK/logo.svg" \
+    "$BASE/api/branding/logo"
+expect_api carol 200 "upload site logo" -H 'X-Filename: logo.svg' --data-binary "@$WORK/logo.svg" \
+    "$BASE/api/branding/logo"
+allow anon '<rect' "site logo" "$BASE/_branding/logo.svg"
+if grep -qi '^content-security-policy:.*sandbox' "$WORK/hdr"; then
+    pass "site logo served with a sandbox CSP"
+else
+    fail "site logo should be served with a sandbox CSP"
+fi
+for url in /_branding/ /_branding/../fin/page.html /_branding/%2e%2e/fin/page.html \
+           /_branding/..%2Ffin%2Fpage.html /_branding/logo.svg/../../fin/page.html; do
+    deny anon SECRET-fin-page "GET $url" "$BASE$url"
+done
+
+# ── 7. The generator can't be asked directly, bypassing nginx ────────────────
 # Any container on the Docker network can reach generator:5000; without the
 # shared token it must refuse, whatever identity headers it is sent.
 direct() {  # <label> <path> [curl args...]

@@ -53,6 +53,17 @@
       height: 40px;
       flex-shrink: 0;
     }
+    /* A custom logo is made for the navbar, so show it on the header colour */
+    .logo-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      background: #16162a; border-radius: 10px; padding: 0.45rem 0.7rem;
+    }
+    .logo-badge img.logo { width: auto; height: 32px; max-width: 200px; object-fit: contain; }
+    /* Until the site's own logo is known, so the default doesn't flash */
+    .logo-wrap.pending .logo { visibility: hidden; }
+
+    .banner { width: 560px; max-width: 92vw; margin-bottom: 1.5rem; }
+    .banner img { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 12px; }
 
     .site-name {
       font-size: 1.4rem;
@@ -205,8 +216,10 @@
 </head>
 <body>
 
+  <div class="banner" id="banner" hidden></div>
+
   <div class="card">
-    <div class="logo-wrap">
+    <div class="logo-wrap pending" id="logo-wrap">
       <svg class="logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <rect x="4" y="18" width="56" height="40" rx="4" fill="#3b5bdb"/>
         <rect x="4" y="18" width="56" height="40" rx="4" fill="url(#g)" opacity="0.35"/>
@@ -270,9 +283,46 @@
         return e;
       }
 
+      var logoWrap = document.getElementById('logo-wrap');
+      var headerColor = '';
+      function showLogo() { logoWrap.classList.remove('pending'); }
+      setTimeout(showLogo, 1500);  // never hide the logo for long
+
+      function brandImg(url) {
+        // Only our own branding files, never an arbitrary URL
+        if (typeof url !== 'string' || url.indexOf('/_branding/') !== 0) return null;
+        var img = document.createElement('img');
+        img.src = url;
+        img.alt = '';
+        return img;
+      }
+
+      function applyBranding(b) {
+        var logo = brandImg(b && b.logo);
+        if (logo) {
+          logo.className = 'logo';
+          var badge = document.createElement('span');
+          badge.className = 'logo-badge';
+          // Only a plain colour value reaches the style (HEADER_COLOR is the admin's)
+          if (typeof headerColor === 'string' && /^[#a-zA-Z0-9(),.%\s-]{1,40}$/.test(headerColor)) {
+            badge.style.background = headerColor;
+          }
+          badge.appendChild(logo);
+          logoWrap.replaceChild(badge, logoWrap.querySelector('.logo'));
+        }
+        var banner = brandImg(b && b.banner);
+        if (banner) {
+          var holder = document.getElementById('banner');
+          holder.appendChild(banner);
+          holder.hidden = false;
+        }
+      }
+
       fetch('/api/public', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
+          if (data) { headerColor = data.header_color; applyBranding(data.branding); }
+          showLogo();
           if (!data || !data.categories || !data.categories.length) return;
           var list = document.getElementById('public-folders');
           data.categories.forEach(function (cat) {
@@ -304,7 +354,7 @@
           });
           document.getElementById('public').hidden = false;
         })
-        .catch(function () { /* the sign-in card still works */ });
+        .catch(function () { showLogo(); /* the sign-in card still works */ });
     })();
   </script>
 

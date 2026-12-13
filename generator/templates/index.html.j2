@@ -64,6 +64,32 @@
       height: 32px;
       flex-shrink: 0;
     }
+    img.logo { width: auto; max-width: 180px; object-fit: contain; object-position: left center; }
+
+    .site-banner { max-width: 960px; margin: 1.5rem auto 0; padding: 0 1.5rem; }
+    .site-banner img { display: block; width: 100%; max-height: 220px; object-fit: contain; border-radius: 10px; }
+
+    .cred-dialog.wide { width: 420px; max-width: 92vw; }
+    .brand-row { display: flex; align-items: center; gap: 0.9rem; padding: 0.8rem 0; border-top: 1px solid var(--border); }
+    .brand-row:first-of-type { border-top: none; }
+    .brand-preview {
+      width: 120px; height: 56px; padding: 6px; flex-shrink: 0; border: 1px dashed var(--border); border-radius: 6px;
+      display: flex; align-items: center; justify-content: center; background: #16162a; overflow: hidden;
+      font-size: 0.65rem; color: var(--text-muted);
+    }
+    .brand-preview.light { background: var(--bg); }
+    .brand-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .brand-info { flex: 1; min-width: 0; }
+    .brand-name { font-size: 0.8rem; font-weight: 600; }
+    .brand-state { font-size: 0.7rem; color: var(--text-muted); margin-top: 0.1rem; }
+    .brand-actions { display: flex; gap: 0.35rem; margin-top: 0.45rem; }
+    .brand-btn {
+      font-size: 0.72rem; padding: 0.3rem 0.6rem; border-radius: 5px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--surface, #fff); color: var(--text);
+    }
+    .brand-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .brand-btn.danger:hover { border-color: #c0392b; color: #c0392b; }
+    .brand-btn[hidden] { display: none; }
 
     .header-stats {
       margin-top: 0.45rem;
@@ -640,6 +666,10 @@
   <header>
     <div>
       <div class="site-name">
+        {%- set brand = branding or {} %}
+        {% if brand.logo %}
+        <img class="logo" src="{{ brand.logo }}" alt="">
+        {% else %}
         <svg class="logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <!-- Folder body -->
           <rect x="4" y="18" width="56" height="40" rx="4" fill="#3b5bdb"/>
@@ -653,6 +683,7 @@
           <line x1="35" y1="27" x2="29" y2="51" stroke="#fff" stroke-width="2.5" stroke-linecap="round" opacity="0.5"/>
           <defs><linearGradient id="folder-g" x1="32" y1="18" x2="32" y2="58"><stop stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
         </svg>
+        {% endif %}
         {{ site_title }}
       </div>
       <div class="header-stats">
@@ -666,6 +697,12 @@
       <button type="button" class="new-cat-btn" onclick="triggerMkdir()">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         New category
+      </button>
+      {% endif %}
+      {% if upload_enabled and (auth_mode != "oidc" or is_admin) %}
+      <button type="button" class="new-cat-btn" onclick="openBranding()" title="Site logo and landing banner">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        Branding
       </button>
       {% endif %}
       {% if auth_mode == "oidc" and not signed_in %}
@@ -709,6 +746,10 @@
       {% endif %}
     </div>
   </header>
+
+  {% if auth_mode != "oidc" and (branding or {}).banner %}
+  <div class="site-banner"><img src="{{ branding.banner }}" alt=""></div>
+  {% endif %}
 
   {% if categories %}
   <div class="search-bar">
@@ -906,6 +947,54 @@
   {% endif %}
 
   {% if upload_enabled %}
+  {% if auth_mode != "oidc" or is_admin %}
+  <!-- Site branding -->
+  <div id="branding-modal" class="cred-modal hidden" role="dialog" aria-modal="true" aria-label="Site branding">
+    <div class="cred-dialog wide">
+      <div class="cred-title">Site branding</div>
+      {% set brand = branding or {} %}
+      <div class="brand-row">
+        <div class="brand-preview" id="brand-preview-logo">{% if brand.logo %}<img src="{{ brand.logo }}" alt="">{% else %}Default{% endif %}</div>
+        <div class="brand-info">
+          <div class="brand-name">Navbar logo</div>
+          <div class="brand-state">{% if brand.logo %}Custom{% else %}Built-in logo{% endif %} &middot; left of the site title</div>
+        <div class="brand-actions">
+          <button type="button" class="brand-btn" onclick="pickBranding('logo')">{% if brand.logo %}Replace{% else %}Upload{% endif %}</button>
+          <button type="button" class="brand-btn danger" onclick="removeBranding('logo')"{% if not brand.logo %} hidden{% endif %}>Use default</button>
+        </div>
+        </div>
+      </div>
+      <div class="brand-row">
+        <div class="brand-preview light" id="brand-preview-banner">{% if brand.banner %}<img src="{{ brand.banner }}" alt="">{% else %}None{% endif %}</div>
+        <div class="brand-info">
+          <div class="brand-name">Landing banner</div>
+          <div class="brand-state">{% if brand.banner %}Custom{% else %}Not set{% endif %} &middot; {% if auth_mode == "oidc" %}on the sign-in page{% else %}above the index{% endif %}</div>
+        <div class="brand-actions">
+          <button type="button" class="brand-btn" onclick="pickBranding('banner')">{% if brand.banner %}Replace{% else %}Upload{% endif %}</button>
+          <button type="button" class="brand-btn danger" onclick="removeBranding('banner')"{% if not brand.banner %} hidden{% endif %}>Remove</button>
+        </div>
+        </div>
+      </div>
+      <div class="move-hint">PNG, JPEG, GIF, WebP or SVG, up to 2&nbsp;MB. The logo sits on the header colour; a transparent background works best.</div>
+      <input type="file" id="branding-file" accept=".png,.jpg,.jpeg,.gif,.webp,.svg,image/png,image/jpeg,image/gif,image/webp,image/svg+xml" hidden>
+      {% if auth_mode == "basic" %}
+      <div class="cred-field">
+        <label for="branding-user">Username</label>
+        <input id="branding-user" type="text" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="cred-field">
+        <label for="branding-pass">Password</label>
+        <input id="branding-pass" type="password" autocomplete="new-password">
+      </div>
+      {% endif %}
+      <div class="mkdir-error" id="branding-error" aria-live="polite"></div>
+      <div class="cred-actions">
+        <button type="button" class="cred-cancel" onclick="closeBranding()">Close</button>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
   <!-- Rename / move -->
   <div id="move-modal" class="cred-modal hidden" role="dialog" aria-modal="true" aria-label="Rename or move page">
     <div class="cred-dialog">
@@ -1121,6 +1210,82 @@
         setTimeout(function () { location.reload(); }, 800);
       })
       .catch(function () { errEl.textContent = 'Network error'; });
+    }
+
+    /* ── Site branding ─────────────────────────────────────────── */
+    var _brandingKind = null;
+
+    function openBranding() {
+      document.getElementById('branding-error').textContent = '';
+      document.getElementById('branding-modal').classList.remove('hidden');
+    }
+
+    function closeBranding() {
+      var m = document.getElementById('branding-modal');
+      if (m) m.classList.add('hidden');
+    }
+
+    function _brandingHeaders(errEl) {
+      var headers = {};
+      if (_authMode === 'basic') {
+        var user = document.getElementById('branding-user').value.trim();
+        var pass = document.getElementById('branding-pass').value;
+        if (!user || !pass) { errEl.textContent = 'Credentials are required'; return null; }
+        try {
+          headers['Authorization'] = 'Basic ' + btoa(user + ':' + pass);
+        } catch (err) {
+          errEl.textContent = 'Credentials must only contain ASCII characters';
+          return null;
+        }
+      }
+      return headers;
+    }
+
+    function _brandingSend(url, headers, body) {
+      var errEl = document.getElementById('branding-error');
+      errEl.textContent = '';
+      fetch(url, { method: 'POST', headers: headers, body: body })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) { errEl.textContent = res.data.error || 'Failed to save'; return; }
+          closeBranding();
+          _showUploadToast('Saved \u2014 refreshing\u2026', 'ok');
+          setTimeout(function () { location.reload(); }, 800);
+        })
+        .catch(function () { errEl.textContent = 'Network error'; });
+    }
+
+    function pickBranding(kind) {
+      var errEl = document.getElementById('branding-error');
+      // Check credentials first so the file picker isn't wasted
+      if (_brandingHeaders(errEl) === null) return;
+      _brandingKind = kind;
+      var input = document.getElementById('branding-file');
+      input.value = '';
+      input.click();
+    }
+
+    (function () {
+      var input = document.getElementById('branding-file');
+      if (!input) return;
+      input.addEventListener('change', function () {
+        var file = input.files && input.files[0];
+        var errEl = document.getElementById('branding-error');
+        if (!file || !_brandingKind) return;
+        if (file.size > 2 * 1024 * 1024) { errEl.textContent = 'Image too large (max 2 MB)'; return; }
+        var headers = _brandingHeaders(errEl);
+        if (headers === null) return;
+        headers['X-Filename'] = encodeURIComponent(file.name);
+        headers['Content-Type'] = 'application/octet-stream';
+        _brandingSend('/api/branding/' + _brandingKind, headers, file);
+      });
+    })();
+
+    function removeBranding(kind) {
+      var errEl = document.getElementById('branding-error');
+      var headers = _brandingHeaders(errEl);
+      if (headers === null) return;
+      _brandingSend('/api/branding/' + kind + '/remove', headers, null);
     }
 
     /* ── Rename / move page ───────────────────────────────────── */
@@ -1529,6 +1694,7 @@
         if (mkdirOpen) mkdirCancel();
         if (moveOpen) closeMove();
         if (deleteOpen) closeDelete();
+        if (isOpen('branding-modal')) closeBranding();
         try { _clearSearch(); } catch (err) {}
       }
       if (e.key === 'Enter' && moveOpen) { e.preventDefault(); confirmMove(); return; }

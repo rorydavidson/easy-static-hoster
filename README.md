@@ -146,6 +146,23 @@ In OIDC mode, the oauth2-proxy session cookie handles authentication transparent
 
 ---
 
+## Renaming and moving files
+
+Next to the bin, a **pencil** icon opens *Rename or move*: change the file name, pick another category, or both. The file type can't change (`.html` stays `.html`), an existing file is never overwritten, and short links follow the file. Other pages that link to it by URL are not updated. In OIDC mode you need the same rights as for delete on the source folder (admin or owner), and access to the destination folder (as for an upload). A symlink can be renamed but not moved to another folder, since its relative target would then point somewhere else.
+
+---
+
+## Site logo and banner
+
+When upload is available, admins see a **Branding** button in the header (in Basic Auth mode, anyone with the credentials):
+
+- **Navbar logo** replaces the built-in folder icon left of the site title. *Use default* brings the built-in one back. On the OIDC sign-in page it is shown on a badge in `HEADER_COLOR`, because it was made for the dark header.
+- **Landing banner** (none by default) appears above the sign-in card in OIDC mode, and above the index in the other modes, where the index is the landing page.
+
+PNG, JPEG, GIF, WebP or SVG, up to 2 MB; the content must match the extension. Images are stored in `CONTENT_DIR/.branding/` (never listed) and served at `/_branding/` to everyone, signed in or not, because the sign-in page needs them. They are served with a sandbox CSP, so an SVG opened directly can't run script, and uploads containing `<script>` are refused anyway. You can also manage them on disk: `logo.<ext>` and `banner.<ext>` in that folder.
+
+---
+
 ## Deleting files
 
 When upload is available, each page row also has a **bin** icon. Clicking it asks for confirmation (and, in Basic Auth mode, credentials), then:
@@ -499,6 +516,7 @@ easyhoster/
 │   ├── generate.py                 ← index builder + file watcher
 │   ├── shortlinks_server.py        ← /s/<code> redirects + upload, mkdir and access APIs
 │   ├── access.py                   ← per-folder access control (OIDC mode)
+│   ├── branding.py                 ← site logo and landing banner (.branding/)
 │   ├── entrypoint.sh               ← fixes volume ownership, drops to non-root
 │   ├── templates/
 │   │   └── index.html.j2           ← index page template

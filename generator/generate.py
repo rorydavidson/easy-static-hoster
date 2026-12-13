@@ -22,6 +22,7 @@ from watchdog.observers.polling import PollingObserver
 from watchdog.events import FileSystemEventHandler
 
 import access
+import branding
 import shortlinks_server
 
 logging.basicConfig(
@@ -234,6 +235,7 @@ def build_context(content_dir: Path, site_title: str) -> dict:
 
     return {
         "site_title": site_title,
+        "branding": branding.current(content_dir),
         "categories": categories,
         "total_pages": total_pages,
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),

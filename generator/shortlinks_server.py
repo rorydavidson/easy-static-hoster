@@ -8,6 +8,8 @@ POST /api/upload       → upload an HTML file to an existing category folder
                          (only active when BASIC_AUTH env var is set)
 POST /api/mkdir        → create a category folder
 POST /api/access       → change a folder's access (OIDC; admins and owners)
+POST /api/branding/<kind>         → set the navbar logo or landing banner (admins)
+POST /api/branding/<kind>/remove  → back to the default logo / no banner
 POST /api/move         → rename a file and/or move it to another folder
 POST /api/delete       → move a file to CONTENT_DIR/.trash/ (Basic Auth
                          credentials; in OIDC mode admins and folder owners)
@@ -35,6 +37,7 @@ from jinja2 import Environment, FileSystemLoader
 from markupsafe import escape
 
 import access
+import branding
 
 log = logging.getLogger(__name__)
 
@@ -573,6 +576,61 @@ def handle_move():
     return jsonify({"ok": True, "from": src_rel, "to": dst_rel})
 
 
+def _branding_admin() -> "tuple[str | None, tuple | None]":
+    """(who, None) if the caller may change branding, else (None, error response)."""
+    if not _UPLOAD_ENABLED:
+        return None, (jsonify({"error": "branding cannot be changed on this site"}), 403)
+    if not _check_upload_auth():
+        return None, (jsonify({"error": "invalid credentials"}), 401)
+    if _OIDC_MODE:
+        identity = _api_identity()
+        if identity is None or not identity.is_admin:
+            return None, (jsonify({"error": "only admins can change the site logo and banner"}), 403)
+        return identity.principal, None
+    return "basic-auth user", None
+
+
+@app.route('/api/branding/<kind>', methods=['POST'])
+def set_branding(kind):
+    """Upload the navbar logo or the landing banner (raw body, X-Filename)."""
+    who, err = _branding_admin()
+    if err:
+        return err
+    if kind not in branding.KINDS:
+        return jsonify({"error": "unknown image kind"}), 404
+    if request.content_length and request.content_length > branding.MAX_BYTES:
+        return jsonify({"error": f"image too large (max {branding.MAX_BYTES // 1024 // 1024} MB)"}), 400
+    filename = os.path.basename(unquote(request.headers.get("X-Filename", "").strip()))
+    try:
+        name = branding.save(CONTENT_DIR, kind, filename, request.get_data())
+    except branding.BrandingError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except OSError as exc:
+        log.error("Saving %s image failed: %s", kind, exc)
+        return jsonify({"error": "failed to save the image"}), 500
+    log.info("Site %s set to %s by %s", kind, name, who)
+    _rebuild_now()
+    return jsonify({"ok": True, **branding.current(CONTENT_DIR)})
+
+
+@app.route('/api/branding/<kind>/remove', methods=['POST'])
+def remove_branding(kind):
+    who, err = _branding_admin()
+    if err:
+        return err
+    if kind not in branding.KINDS:
+        return jsonify({"error": "unknown image kind"}), 404
+    try:
+        removed = branding.remove(CONTENT_DIR, kind)
+    except OSError as exc:
+        log.error("Removing %s image failed: %s", kind, exc)
+        return jsonify({"error": "failed to remove the image"}), 500
+    if removed:
+        log.info("Site %s removed by %s", kind, who)
+        _rebuild_now()
+    return jsonify({"ok": True, **branding.current(CONTENT_DIR)})
+
+
 @app.route('/api/mkdir', methods=['POST'])
 def handle_mkdir():
     if not _UPLOAD_ENABLED:
@@ -729,6 +787,8 @@ def public_folders():
     view = filter_context(context, None)
     resp = jsonify({
         "open_new_tab": view.get("open_new_tab", True),
+        "branding": context.get("branding") or {},
+        "header_color": context.get("header_color") or "",
         "categories": [
             {
                 "title": c["title"],
