@@ -343,6 +343,6 @@ def test_symlink_into_another_folder_does_not_reveal_its_title(tmp_path):
     context = generate.build_context(content_dir, "Test")
     pub = next(c for c in context["categories"] if c["folder"] == "pub")
     titles = {p["path"]: p["title"] for p in pub["pages"]}
-    assert titles["pub/q3-link.html"] == "Q3 Link"
+    assert "pub/q3-link.html" not in titles
     assert titles["pub/local-link.html"] == "Local"   # same folder: fine
     assert "Q3 layoffs plan" not in str(pub)

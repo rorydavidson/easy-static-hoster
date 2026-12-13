@@ -177,9 +177,13 @@ def build_context(content_dir: Path, site_title: str) -> dict:
 
             rel_path = f"{folder.name}/{f.name}"
             stat = f.stat()
-            # A symlink into another folder may point at a page this
-            # category's viewers cannot open; don't show its <title>
-            title = extract_title(f) if _stays_in_folder(f, folder) else None
+            if not _stays_in_folder(f, folder):
+                # A symlink into another folder may point at a page this
+                # category's viewers cannot open: listing it here would show
+                # its <title> past that folder's access. nginx checks both.
+                log.warning("Not listing %s/%s: it links outside its folder", folder.name, f.name)
+                continue
+            title = extract_title(f)
             entry = {
                 # Prefer <title> tag; fall back to humanized filename.
                 # Strip leading underscores from stem before humanizing so

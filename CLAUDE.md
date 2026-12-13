@@ -57,7 +57,7 @@ content/
 - **`meta.json` in a folder** (optional): `{ "title": "Custom Name", "order": 1, "hidden": false }`. `hidden` only removes the category from the index; its files are still served.
 - **Folder access (OIDC mode only)** in `meta.json`: `"access"` is `public` | `authenticated` (default) | `group` (with `"groups": [...]`) | `private` (with `"users": [...]`); `"owner"` may change it. Admins (`OIDC_ADMIN_GROUP`) see and manage everything. Fails closed on malformed values. Outside OIDC mode, group/private folders are left off the index (with a warning) but still served.
 - Files at the content root (other than `index.html`) are not shown in the index.
-- Dot-files are never listed (nginx never serves them). A page that is a symlink into another folder is listed under its own folder by filename, not by the target's `<title>`, which that folder's viewers may not be allowed to see.
+- Dot-files are never listed (nginx never serves them). A page that is a symlink out of its own folder is not listed: its `<title>` may belong to a folder this one's viewers cannot open.
 - **Site branding:** `content/.site/logo.<ext>` replaces the built-in navbar logo; `content/.site/banner.<ext>` (optional, none by default) is shown above the categories and on the OIDC sign-in page. Uploaded via the header's Branding button (OIDC admins / the Basic Auth user). nginx serves only these two, publicly, at `/_branding/logo` and `/_branding/banner` (try_files order = `branding.EXTENSIONS`); the rest of `.site/` is never served. `_branding` is a reserved folder name.
 - Dot-folders (e.g. `.trash`, where deleted files go) are ignored by the generator and denied by nginx.
 - Subdirectories deeper than one level are ignored.
