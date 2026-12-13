@@ -230,6 +230,11 @@
 
     .page-item:hover .edit-link-btn { color: var(--text-muted); }
     .edit-link-btn:hover { color: var(--accent) !important; background: var(--accent-bg); }
+    .edit-link-btn.delete-btn:hover { color: var(--danger, #c0392b) !important; background: #fdecea; }
+    .delete-target { font-weight: 600; word-break: break-word; }
+    .delete-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; color: var(--text-muted); word-break: break-all; margin-top: 0.15rem; }
+    .delete-note { font-size: 0.75rem; color: var(--text-muted); margin: 0.4rem 0 0.8rem; line-height: 1.45; }
+    .cred-confirm.danger { background: var(--danger, #c0392b); }
     .edit-link-btn.active { color: var(--accent); background: var(--accent-bg); }
 
     /* ── Date ────────────────────────────────────────────────── */
@@ -763,6 +768,18 @@
             </svg>
           </button>
           {% endif %}
+          {% if upload_enabled and (auth_mode != "oidc" or cat.can_manage) %}
+          <button type="button" class="edit-link-btn delete-btn"
+                  data-path="{{ page.path }}" data-title="{{ page.title }}"
+                  title="Delete {{ page.title }}" onclick="openDelete(event, this)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+              <path d="M10 11v6"/><path d="M14 11v6"/>
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+            </svg>
+          </button>
+          {% endif %}
           <span class="page-date">{{ page.modified }}</span>
         </div>
         {% endfor %}
@@ -862,6 +879,33 @@
       <div class="cred-actions">
         <button type="button" class="cred-confirm" onclick="saveAccess()">Save</button>
         <button type="button" class="cred-cancel" onclick="closeAccess()">Cancel</button>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if upload_enabled %}
+  <!-- Delete confirmation -->
+  <div id="delete-modal" class="cred-modal hidden" role="dialog" aria-modal="true" aria-label="Delete page">
+    <div class="cred-dialog">
+      <div class="cred-title">Delete page?</div>
+      <div class="delete-target" id="delete-target"></div>
+      <div class="delete-path" id="delete-path"></div>
+      <div class="delete-note">The file is moved to the server&rsquo;s <code>.trash</code> folder, and any short link to it is removed.</div>
+      {% if auth_mode == "basic" %}
+      <div class="cred-field">
+        <label for="delete-user">Username</label>
+        <input id="delete-user" type="text" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="cred-field">
+        <label for="delete-pass">Password</label>
+        <input id="delete-pass" type="password" autocomplete="new-password">
+      </div>
+      {% endif %}
+      <div class="mkdir-error" id="delete-error" aria-live="polite"></div>
+      <div class="cred-actions">
+        <button type="button" class="cred-confirm danger" onclick="confirmDelete()">Delete</button>
+        <button type="button" class="cred-cancel" onclick="closeDelete()">Cancel</button>
       </div>
     </div>
   </div>
@@ -968,6 +1012,58 @@
     function credCancel() {
       _uploadFolder = null;
       document.getElementById('cred-modal').classList.add('hidden');
+    }
+
+    /* ── Delete page ─────────────────────────────────────────── */
+    var _deletePath = null;
+
+    function openDelete(e, btn) {
+      e.preventDefault();
+      e.stopPropagation();
+      _deletePath = btn.dataset.path;
+      document.getElementById('delete-target').textContent = btn.dataset.title;
+      document.getElementById('delete-path').textContent = btn.dataset.path;
+      document.getElementById('delete-error').textContent = '';
+      if (_authMode === 'basic') {
+        document.getElementById('delete-user').value = '';
+        document.getElementById('delete-pass').value = '';
+      }
+      document.getElementById('delete-modal').classList.remove('hidden');
+    }
+
+    function closeDelete() {
+      _deletePath = null;
+      document.getElementById('delete-modal').classList.add('hidden');
+    }
+
+    function confirmDelete() {
+      var errEl = document.getElementById('delete-error');
+      var headers = { 'Content-Type': 'application/json' };
+      if (_authMode === 'basic') {
+        var user = document.getElementById('delete-user').value.trim();
+        var pass = document.getElementById('delete-pass').value;
+        if (!user || !pass) { errEl.textContent = 'Credentials are required'; return; }
+        try {
+          headers['Authorization'] = 'Basic ' + btoa(user + ':' + pass);
+        } catch (err) {
+          errEl.textContent = 'Credentials must only contain ASCII characters';
+          return;
+        }
+      }
+      errEl.textContent = '';
+      fetch('/api/delete', {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({ path: _deletePath }),
+      })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (res) {
+        if (!res.ok) { errEl.textContent = res.data.error || 'Failed to delete'; return; }
+        closeDelete();
+        _showUploadToast('Deleted \u2014 refreshing\u2026', 'ok');
+        setTimeout(function () { location.reload(); }, 800);
+      })
+      .catch(function () { errEl.textContent = 'Network error'; });
     }
 
     /* ── User menu (OIDC) ──────────────────────────────────── */

@@ -8,6 +8,8 @@ POST /api/upload       → upload an HTML file to an existing category folder
                          (only active when BASIC_AUTH env var is set)
 POST /api/mkdir        → create a category folder
 POST /api/access       → change a folder's access (OIDC; admins and owners)
+POST /api/delete       → move a file to CONTENT_DIR/.trash/ (Basic Auth
+                         credentials; in OIDC mode admins and folder owners)
 
 OIDC mode only, reached through nginx (never directly; GENERATOR_TOKEN):
 GET  /_index           → the index, filtered to the categories the viewer
@@ -23,6 +25,7 @@ import logging
 import os
 import re
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -381,6 +384,82 @@ def handle_upload():
     return jsonify({"ok": True, "filename": filename, "folder": folder})
 
 
+# Deleted files are moved here (a dot-dir: never served, never indexed),
+# so a mistake can be undone from the server
+TRASH_DIRNAME = ".trash"
+
+
+@app.route('/api/delete', methods=['POST'])
+def handle_delete():
+    """Delete a file in a category folder by moving it to .trash/.
+
+    JSON body: {"path": "folder/file.html"}. Short links to the file are
+    removed. Only file types the upload endpoint accepts can be deleted, so
+    meta.json and other server files are out of reach.
+    """
+    if not _UPLOAD_ENABLED:
+        return jsonify({"error": "delete not available"}), 403
+    if not _check_upload_auth():
+        return jsonify({"error": "invalid credentials"}), 401
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid JSON"}), 400
+    rel = str(data.get("path", "")).strip().lstrip("/")
+    parts = rel.split("/")
+    if (len(parts) != 2 or any(not p or p.startswith(".") or "\\" in p for p in parts)):
+        return jsonify({"error": "invalid path"}), 400
+    folder, filename = parts
+    if Path(filename).suffix.lower() not in _ALLOWED_SUFFIXES:
+        return jsonify({"error": "only HTML and image files can be deleted"}), 400
+
+    folder_path = CONTENT_DIR / folder
+    target = folder_path / filename
+    try:
+        if (not folder_path.is_dir() or not _is_inside_content_dir(folder_path)
+                or folder_path.resolve().parent != CONTENT_DIR.resolve()):
+            return jsonify({"error": "file not found"}), 404
+    except OSError:
+        return jsonify({"error": "file not found"}), 404
+
+    if _OIDC_MODE:
+        identity = _api_identity()
+        acl = access.folder_acl(CONTENT_DIR, folder)
+        if not access.can_access(identity, acl):
+            return jsonify({"error": "file not found"}), 404
+        if not access.can_manage(identity, acl):
+            return jsonify({"error": "only the folder's owner or an admin can delete files"}), 403
+        who = identity.principal if identity else "?"
+    else:
+        who = "basic-auth user"
+
+    # A symlink is removed itself, never the file it points at
+    if not (target.is_file() or target.is_symlink()):
+        return jsonify({"error": "file not found"}), 404
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    trash_dir = CONTENT_DIR / TRASH_DIRNAME / stamp / folder
+    try:
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        os.replace(target, trash_dir / filename)
+    except Exception as exc:
+        log.error("Delete of %s failed: %s", rel, exc)
+        return jsonify({"error": "failed to delete"}), 500
+
+    with _shortlinks_lock:
+        links = load_shortlinks()
+        kept = {k: v for k, v in links.items() if v.lstrip("/") != rel}
+        if kept != links:
+            try:
+                save_shortlinks(kept)
+            except Exception as exc:
+                log.error("Could not remove short links to %s: %s", rel, exc)
+
+    log.info("Deleted %s (moved to %s/%s/) by %s", rel, TRASH_DIRNAME, stamp, who)
+    _rebuild_now()
+    return jsonify({"ok": True, "path": rel})
+
+
 @app.route('/api/mkdir', methods=['POST'])
 def handle_mkdir():
     if not _UPLOAD_ENABLED:
@@ -498,8 +577,8 @@ def handle_access():
 def oidc_index():
     """Per-user index (OIDC mode). nginx routes / and /index.html here.
 
-    Anonymous visitors see the public folders, or are sent to sign in (401)
-    when there are none.
+    Anonymous visitors are sent to the sign-in page (401), which lists the
+    public folders itself (from /api/public), so it is the one landing page.
     """
     if not _OIDC_MODE or not _internal_request_ok():
         return Response("Not found\n", 404, mimetype="text/plain")
@@ -512,13 +591,43 @@ def oidc_index():
     except access.IdentityUnavailable as exc:
         log.error("Index: oauth2-proxy unavailable: %s", exc)
         return Response("Service unavailable\n", 503, mimetype="text/plain")
-    view = filter_context(context, identity)
-    if identity is None and (not view["categories"] or request.args.get("signin")):
+    if identity is None:
         return Response("Sign-in required\n", 401, mimetype="text/plain")
+    view = filter_context(context, identity)
     resp = make_response(render_index_html(view), 200)
     resp.headers["Content-Type"] = "text/html; charset=utf-8"
     # Differs per user: never let a shared cache keep it
     resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+@app.route('/api/public', methods=['GET'])
+def public_folders():
+    """Public folders and their pages, for the sign-in page (OIDC mode).
+
+    Needs no sign-in: it lists only what anyone may already open.
+    """
+    if not _OIDC_MODE or not _internal_request_ok():
+        return jsonify({"error": "not found"}), 404
+    with _index_lock:
+        context = _index_context
+    if context is None:
+        return jsonify({"error": "starting up"}), 503
+    view = filter_context(context, None)
+    resp = jsonify({
+        "open_new_tab": view.get("open_new_tab", True),
+        "categories": [
+            {
+                "title": c["title"],
+                "pages": [
+                    {"title": p["title"], "path": p["path"], "modified": p["modified"]}
+                    for p in c["pages"]
+                ],
+            }
+            for c in view["categories"]
+        ],
+    })
+    resp.headers["Cache-Control"] = "no-store"
     return resp
 
 

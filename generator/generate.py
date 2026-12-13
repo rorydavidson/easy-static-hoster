@@ -134,6 +134,16 @@ def oidc_logout_url() -> str:
 
 # ── Index builder ─────────────────────────────────────────────────────────────
 
+def _links_into_other_folder(content_dir: Path, folder: Path, f: Path) -> bool:
+    """True if f is (or sits behind) a symlink that resolves into another
+    top-level folder of the content directory."""
+    try:
+        rel = f.resolve().relative_to(content_dir.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return False  # outside the content root, or broken: not another folder
+    return bool(rel.parts) and rel.parts[0] != folder.name
+
+
 def build_context(content_dir: Path, site_title: str) -> dict:
     # Build reverse map: file path (relative) → short code
     shortlinks = shortlinks_server.load_shortlinks(content_dir)
@@ -163,6 +173,11 @@ def build_context(content_dir: Path, site_title: str) -> dict:
         for f in sorted(folder.iterdir()):
             if f.suffix.lower() != HTML_SUFFIX:
                 continue  # skip images, assets, meta.json, etc.
+            if _links_into_other_folder(content_dir, folder, f):
+                # Listing it would show another folder's page title here, past
+                # that folder's access setting; nginx still checks both
+                log.warning("Not listing %s/%s: it links into another folder", folder.name, f.name)
+                continue
 
             rel_path = f"{folder.name}/{f.name}"
             stat = f.stat()

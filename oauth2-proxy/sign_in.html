@@ -99,6 +99,103 @@
       flex-shrink: 0;
     }
 
+    body { padding: 3rem 1rem; }
+
+    /* ── Public pages (filled in from /api/public) ──────────── */
+    .public {
+      width: 460px;
+      max-width: 92vw;
+      margin-top: 2rem;
+    }
+    .public[hidden] { display: none; }
+
+    .public-heading {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.75rem;
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+    .public-heading::before,
+    .public-heading::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+
+    .folder {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 0.6rem;
+      overflow: hidden;
+      transition: box-shadow 0.15s, border-color 0.15s;
+    }
+    .folder:hover { border-color: #d3d8e4; }
+    .folder[open] { box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06); }
+
+    .folder summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      padding: 0.8rem 1rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .folder summary::-webkit-details-marker { display: none; }
+    .folder summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 12px; }
+
+    .folder-icon { flex-shrink: 0; color: var(--accent); }
+    .folder-name {
+      flex: 1;
+      font-size: 0.9rem;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .folder-count {
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--bg);
+      border-radius: 999px;
+      padding: 0.1rem 0.5rem;
+    }
+    .chevron {
+      flex-shrink: 0;
+      color: var(--text-muted);
+      transition: transform 0.2s ease;
+    }
+    .folder[open] .chevron { transform: rotate(90deg); }
+
+    .pages { border-top: 1px solid var(--border); padding: 0.3rem 0; }
+    .pages a {
+      display: flex;
+      align-items: baseline;
+      gap: 0.75rem;
+      padding: 0.55rem 1rem 0.55rem 2.6rem;
+      font-size: 0.85rem;
+      color: var(--text);
+      text-decoration: none;
+      transition: background 0.12s, color 0.12s;
+    }
+    .pages a:hover { background: #f1f3fb; color: var(--accent); }
+    .page-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .page-date {
+      flex-shrink: 0;
+      font-size: 0.7rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--text-muted);
+    }
+    .pages-empty { padding: 0.6rem 1rem 0.7rem 2.6rem; font-size: 0.8rem; color: var(--text-muted); }
+
     footer {
       margin-top: 2rem;
       font-size: 0.71rem;
@@ -133,7 +230,83 @@
     </form>
   </div>
 
+  <section class="public" id="public" hidden aria-labelledby="public-heading">
+    <div class="public-heading" id="public-heading">Public pages</div>
+    <div id="public-folders"></div>
+  </section>
+
   <footer>Protected by single sign-on</footer>
+
+  <script>
+    // Public folders need no sign-in; list them, collapsed, under the card.
+    // Built with textContent only: titles come from hosted files.
+    (function () {
+      var NS = 'http://www.w3.org/2000/svg';
+
+      function icon(cls, w, paths) {
+        var svg = document.createElementNS(NS, 'svg');
+        svg.setAttribute('class', cls);
+        svg.setAttribute('width', w);
+        svg.setAttribute('height', w);
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        paths.forEach(function (d) {
+          var p = document.createElementNS(NS, 'path');
+          p.setAttribute('d', d);
+          svg.appendChild(p);
+        });
+        return svg;
+      }
+
+      function el(tag, cls, text) {
+        var e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+      }
+
+      fetch('/api/public', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (!data || !data.categories || !data.categories.length) return;
+          var list = document.getElementById('public-folders');
+          data.categories.forEach(function (cat) {
+            var details = el('details', 'folder');
+            var summary = el('summary');
+            summary.appendChild(icon('chevron', 14, ['M9 18l6-6-6-6']));
+            summary.appendChild(icon('folder-icon', 18,
+              ['M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z']));
+            summary.appendChild(el('span', 'folder-name', cat.title));
+            summary.appendChild(el('span', 'folder-count',
+              cat.pages.length + (cat.pages.length === 1 ? ' page' : ' pages')));
+            details.appendChild(summary);
+
+            var pages = el('div', 'pages');
+            if (!cat.pages.length) {
+              pages.appendChild(el('div', 'pages-empty', 'No pages yet'));
+            }
+            cat.pages.forEach(function (page) {
+              var a = el('a');
+              // Leading slash keeps it a path, never a URL scheme
+              a.href = '/' + page.path.split('/').map(encodeURIComponent).join('/');
+              if (data.open_new_tab) { a.target = '_blank'; a.rel = 'noopener'; }
+              a.appendChild(el('span', 'page-title', page.title));
+              a.appendChild(el('span', 'page-date', page.modified));
+              pages.appendChild(a);
+            });
+            details.appendChild(pages);
+            list.appendChild(details);
+          });
+          document.getElementById('public').hidden = false;
+        })
+        .catch(function () { /* the sign-in card still works */ });
+    })();
+  </script>
 
 </body>
 </html>

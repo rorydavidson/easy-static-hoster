@@ -40,7 +40,7 @@ content/
 - `nginx/Dockerfile` — minimal nginx:alpine image, non-root user
 - `generator/generate.py` — directory walker + Jinja2 renderer + watchdog watcher
 - `generator/access.py` — per-folder access control (OIDC mode): ACLs from `meta.json`, identity from oauth2-proxy
-- `generator/shortlinks_server.py` — Flask API: short links, upload, mkdir, `/api/access`; internal `/_index` (per-user index) and `/_authz` (nginx `auth_request` target)
+- `generator/shortlinks_server.py` — Flask API: short links, upload, mkdir, delete, `/api/access`, `/api/public`; internal `/_index` (per-user index) and `/_authz` (nginx `auth_request` target)
 - `generator/templates/index.html.j2` — index page template (no external deps)
 - `generator/requirements.txt` — watchdog, jinja2, flask, waitress (keep minimal); test-only deps in `requirements-dev.txt`
 - `oauth2-proxy/sign_in.html` — branded OIDC sign-in page (Go template)
@@ -55,6 +55,8 @@ content/
 - **`meta.json` in a folder** (optional): `{ "title": "Custom Name", "order": 1, "hidden": false }`. `hidden` only removes the category from the index; its files are still served.
 - **Folder access (OIDC mode only)** in `meta.json`: `"access"` is `public` | `authenticated` (default) | `group` (with `"groups": [...]`) | `private` (with `"users": [...]`); `"owner"` may change it. Admins (`OIDC_ADMIN_GROUP`) see and manage everything. Fails closed on malformed values. Outside OIDC mode, group/private folders are left off the index (with a warning) but still served.
 - Files at the content root (other than `index.html`) are not shown in the index.
+- Symlinked `.html` files that resolve into another top-level folder are not listed (prevents title leaks across ACLs).
+- Dot-folders (e.g. `.trash`, where deleted files go) are ignored by the generator and denied by nginx.
 - Subdirectories deeper than one level are ignored.
 
 ## Running
@@ -132,7 +134,8 @@ In OIDC mode nginx is the front door on the configured `PORT` (default 4180) and
 
 - `/api/*`: nginx `auth_request`s oauth2-proxy's `/oauth2/auth` and sets `X-Forwarded-User`/`-Email`/`-Preferred-Username`/`-Groups` from its response; client-supplied values are always discarded.
 - Hosted files (`location /`): `auth_request /_authz` → generator, which reads the folder ACL and (unless public) asks oauth2-proxy for the cookie's identity (cached 30 s). 401 → oauth2-proxy sign-in page (`error_page 401 =403 /oauth2/sign_in`). `X-Folder-Access: public` makes nginx apply the CSP sandbox.
-- `/` and `/index.html`: proxied to the generator's `/_index`, rendered per viewer from the cached context. The `index.html` file on disk lists public folders only.
+- `/` and `/index.html`: proxied to the generator's `/_index`, rendered per viewer from the cached context. Anonymous viewers get 401 → sign-in page, which lists public folders (collapsed) from `/api/public` (no `auth_request`; token-gated, public folders only). The `index.html` file on disk lists public folders only.
+- `/api/delete`: admins and folder owners only; files are moved to `CONTENT_DIR/.trash/<stamp>/` (never served, never listed, not auto-purged).
 - `/s/<code>`: generator checks the target folder's access with the cookie.
 
 The generated snippets (`api_auth.conf`, `oidc_auth_location.conf`, `index_location.conf`, `content_auth.conf`, `generator_token.conf`, `signin_redirect.conf`) are written by `nginx/entrypoint.sh` and are empty or static-file defaults outside OIDC mode.
@@ -156,4 +159,4 @@ The generated snippets (`api_auth.conf`, `oidc_auth_location.conf`, `index_locat
 - Not a CMS — no editing interface
 - Not a web app framework — no server-side rendering of content files
 - Not a CDN — designed for internal/team use, not public traffic at scale
-- Not a file manager — no upload UI; files are managed via filesystem/scp/rsync
+- Not a file manager — upload, new category and delete (to `.trash`) only; no rename, move or edit. Bulk work is done via filesystem/scp/rsync
