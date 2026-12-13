@@ -162,6 +162,29 @@ def test_acl_cache_follows_file_changes(content):
     assert access.folder_acl(content, "open").mode == access.PRIVATE
 
 
+def test_acl_cache_not_fooled_by_swapped_folders(content):
+    """Swapping two folders whose meta.json files have the same size and
+    mtime (e.g. restored by rsync or tar) must not keep the old ACLs."""
+    (content / "team-a").mkdir()
+    (content / "team-b").mkdir()
+    (content / "team-a" / "meta.json").write_text('{"access": "group", "groups": ["finance"]}')
+    (content / "team-b" / "meta.json").write_text('{"access": "group", "groups": ["sales!!"]}')
+    stamp = 1_700_000_000_000_000_000
+    for name in ("team-a", "team-b"):
+        os.utime(content / name / "meta.json", ns=(stamp, stamp))
+    assert access.folder_acl(content, "team-a").groups == {"finance"}
+    assert access.folder_acl(content, "team-b").groups == {"sales!!"}
+
+    (content / "team-a").rename(content / "swap")
+    (content / "team-b").rename(content / "team-a")
+    (content / "swap").rename(content / "team-b")
+
+    assert access.folder_acl(content, "team-a").groups == {"sales!!"}
+    assert access.folder_acl(content, "team-b").groups == {"finance"}
+    assert access.uri_allowed(content, "/team-b/page.html", ALICE)
+    assert not access.uri_allowed(content, "/team-a/page.html", ALICE)
+
+
 def test_write_access_keeps_other_keys(content):
     (content / "open" / "meta.json").write_text('{"title": "Open", "order": 2, "groups": ["x"]}')
     access.write_access(content, "open", access.PRIVATE, [], ["Bob@Example.com"], "bob@example.com")

@@ -60,6 +60,8 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.oidc.yml config -q
           docker compose -f docker-compose.yml -f docker-compose.oidc.yml \
                          -f docker-compose.oidc-nginx-proxy.yml config -q
+          CONTENT_DIR=/tmp docker compose -f docker-compose.yml -f docker-compose.oidc.yml \
+                         -f e2e/docker-compose.e2e.yml --profile test config -q
 
   images:
     name: Build images and smoke test
@@ -99,3 +101,8 @@ jobs:
 
       - name: Smoke test the stack
         run: sh .github/scripts/smoke-test.sh
+
+      # OIDC mode against a throwaway Keycloak: private, group-restricted,
+      # admin and config files must not be served to the wrong people
+      - name: End-to-end security tests
+        run: sh .github/scripts/e2e-security.sh

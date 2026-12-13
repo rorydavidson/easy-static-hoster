@@ -134,6 +134,14 @@ def oidc_logout_url() -> str:
 
 # ── Index builder ─────────────────────────────────────────────────────────────
 
+def _stays_in_folder(path: Path, folder: Path) -> bool:
+    """Whether a file, after following symlinks, is inside its category folder."""
+    try:
+        return path.resolve().is_relative_to(folder.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
 def build_context(content_dir: Path, site_title: str) -> dict:
     # Build reverse map: file path (relative) → short code
     shortlinks = shortlinks_server.load_shortlinks(content_dir)
@@ -163,14 +171,19 @@ def build_context(content_dir: Path, site_title: str) -> dict:
         for f in sorted(folder.iterdir()):
             if f.suffix.lower() != HTML_SUFFIX:
                 continue  # skip images, assets, meta.json, etc.
+            if f.name.startswith("."):
+                continue  # nginx never serves dot-files
 
             rel_path = f"{folder.name}/{f.name}"
             stat = f.stat()
+            # A symlink into another folder may point at a page this
+            # category's viewers cannot open; don't show its <title>
+            title = extract_title(f) if _stays_in_folder(f, folder) else None
             entry = {
                 # Prefer <title> tag; fall back to humanized filename.
                 # Strip leading underscores from stem before humanizing so
                 # that _example.html renders as "Example", not " Example".
-                "title": extract_title(f) or humanize(f.stem.lstrip("_")),
+                "title": title or humanize(f.stem.lstrip("_")),
                 "path": rel_path,
                 "modified": datetime.fromtimestamp(stat.st_mtime).strftime(
                     "%Y-%m-%d"

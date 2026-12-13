@@ -1,0 +1,70 @@
+{
+  "realm": "easyhoster",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "groups": [
+    { "name": "easyhoster-users" },
+    { "name": "easyhoster-admins" },
+    { "name": "finance" },
+    { "name": "support" }
+  ],
+  "users": [
+    {
+      "username": "alice", "email": "alice@example.test", "emailVerified": true,
+      "firstName": "Alice", "lastName": "Finance", "enabled": true,
+      "credentials": [{ "type": "password", "value": "alice-e2e-pw", "temporary": false }],
+      "groups": ["/easyhoster-users", "/finance"]
+    },
+    {
+      "username": "bob", "email": "bob@example.test", "emailVerified": true,
+      "firstName": "Bob", "lastName": "Support", "enabled": true,
+      "credentials": [{ "type": "password", "value": "bob-e2e-pw", "temporary": false }],
+      "groups": ["/easyhoster-users", "/support"]
+    },
+    {
+      "username": "carol", "email": "carol@example.test", "emailVerified": true,
+      "firstName": "Carol", "lastName": "Admin", "enabled": true,
+      "credentials": [{ "type": "password", "value": "carol-e2e-pw", "temporary": false }],
+      "groups": ["/easyhoster-users", "/easyhoster-admins"]
+    },
+    {
+      "username": "mallory", "email": "mallory@example.test", "emailVerified": true,
+      "firstName": "Mallory", "lastName": "Outsider", "enabled": true,
+      "credentials": [{ "type": "password", "value": "mallory-e2e-pw", "temporary": false }],
+      "groups": ["/finance"]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "easyhoster",
+      "name": "EasyHoster e2e",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "easyhoster-e2e-client-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://nginx:8080/oauth2/callback"],
+      "webOrigins": ["http://nginx:8080"],
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ]
+}

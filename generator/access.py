@@ -160,8 +160,12 @@ def acl_from_meta(meta: object) -> Acl:
     return Acl(mode, owner=owner)
 
 
-# meta.json path → (mtime_ns, size, Acl)
-_acl_cache: dict[str, tuple[int, int, Acl]] = {}
+# meta.json path → (file identity, Acl). The identity includes the inode and
+# ctime, not just mtime and size: swapping or moving folders whose meta.json
+# files share a size and mtime (rsync, tar, cp -p) must not reuse the ACL
+# the path had before. ctime cannot be set from user space, and a rename
+# or rewrite of the file changes it.
+_acl_cache: dict[str, tuple[tuple[int, ...], Acl]] = {}
 _acl_lock = threading.Lock()
 
 
@@ -183,10 +187,11 @@ def folder_acl(content_dir: Path, folder: str) -> Acl:
         return DENY_ACL
 
     key = str(meta_path)
+    stamp = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     with _acl_lock:
         cached = _acl_cache.get(key)
-    if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-        return cached[2]
+    if cached and cached[0] == stamp:
+        return cached[1]
 
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -200,7 +205,7 @@ def folder_acl(content_dir: Path, folder: str) -> Acl:
     with _acl_lock:
         if len(_acl_cache) > 4096:
             _acl_cache.clear()
-        _acl_cache[key] = (st.st_mtime_ns, st.st_size, acl)
+        _acl_cache[key] = (stamp, acl)
     return acl
 
 

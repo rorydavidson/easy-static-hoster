@@ -317,3 +317,32 @@ def test_content_handler_rebuilds_on_new_category(tmp_path, monkeypatch):
     handler.on_any_event(DirCreatedEvent(str(content_dir / "new-category")))
     time.sleep(0.2)
     assert len(called) == 1
+
+
+def test_build_context_skips_dot_files(tmp_path):
+    """nginx never serves dot-files, so the index must not name them."""
+    content_dir = tmp_path / "content"
+    (content_dir / "docs").mkdir(parents=True)
+    (content_dir / "docs" / "page.html").write_text("<title>Page</title>")
+    (content_dir / "docs" / ".draft.html").write_text("<title>Secret draft</title>")
+    context = generate.build_context(content_dir, "Test")
+    pages = context["categories"][0]["pages"]
+    assert [p["path"] for p in pages] == ["docs/page.html"]
+
+
+def test_symlink_into_another_folder_does_not_reveal_its_title(tmp_path):
+    """A link in an open folder to a page in a restricted one is listed
+    under the open folder, so it must not show the restricted <title>."""
+    content_dir = tmp_path / "content"
+    (content_dir / "pub").mkdir(parents=True)
+    (content_dir / "fin").mkdir()
+    (content_dir / "fin" / "q3.html").write_text("<title>Q3 layoffs plan</title>")
+    (content_dir / "pub" / "q3-link.html").symlink_to("../fin/q3.html")
+    (content_dir / "pub" / "local.html").write_text("<title>Local</title>")
+    (content_dir / "pub" / "local-link.html").symlink_to("local.html")
+    context = generate.build_context(content_dir, "Test")
+    pub = next(c for c in context["categories"] if c["folder"] == "pub")
+    titles = {p["path"]: p["title"] for p in pub["pages"]}
+    assert titles["pub/q3-link.html"] == "Q3 Link"
+    assert titles["pub/local-link.html"] == "Local"   # same folder: fine
+    assert "Q3 layoffs plan" not in str(pub)
