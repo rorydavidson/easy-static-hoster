@@ -405,7 +405,29 @@ def fetch_identity(cookie: str) -> Identity | None:
         if len(_identity_cache) > 4096:
             _identity_cache.clear()
         _identity_cache[key] = (now + _IDENTITY_TTL, identity)
+    if identity is not None:
+        _log_identity(identity)
     return identity
+
+
+# principal → (groups, is_admin) last logged, so each change is logged once
+_logged_identities: dict[str, tuple[frozenset[str], bool]] = {}
+
+
+def _log_identity(identity: Identity) -> None:
+    """Log a user's groups when first seen or when they change (diagnostics
+    for "why am I not an admin?")."""
+    state = (identity.groups, identity.is_admin)
+    with _identity_lock:
+        if _logged_identities.get(identity.principal) == state:
+            return
+        if len(_logged_identities) > 4096:
+            _logged_identities.clear()
+        _logged_identities[identity.principal] = state
+    log.info("Signed-in user %s: groups [%s], admin: %s%s",
+             identity.principal, ", ".join(sorted(identity.groups)) or "none",
+             "yes" if identity.is_admin else "no",
+             "" if admin_group() else " (OIDC_ADMIN_GROUP not set)")
 
 
 def clear_caches() -> None:
@@ -413,3 +435,4 @@ def clear_caches() -> None:
         _acl_cache.clear()
     with _identity_lock:
         _identity_cache.clear()
+        _logged_identities.clear()
