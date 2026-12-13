@@ -288,9 +288,8 @@ def test_index_filtered_per_user(client, content, cookie_identity, monkeypatch):
         cookie(client, who)
         return client.get("/_index", headers={"X-Generator-Token": TOKEN}, **kw)
 
-    anon = index().get_data(as_text=True)
-    assert 'href="/pub/page.html"' in anon and 'href="/open/page.html"' not in anon
-    assert index(query_string={"signin": "1"}).status_code == 401
+    # Anonymous visitors land on the sign-in page, which lists public folders
+    assert index().status_code == 401
 
     bob = index("bob")
     assert bob.headers["Cache-Control"] == "private, no-store"
@@ -449,3 +448,212 @@ def test_identity_logged_once_per_change(caplog):
     assert len(lines) == 2
     assert "bob@example.com: groups [sales, users], admin: no" in lines[0]
     assert "admin: yes" in lines[1]
+
+
+def test_public_folders_endpoint(client, content, monkeypatch):
+    shortlinks_server.set_index_context(_context(content))
+    r = client.get("/api/public", headers={"X-Generator-Token": TOKEN})
+    assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
+    cats = r.get_json()["categories"]
+    assert [c["title"] for c in cats] == ["Pub"]
+    assert cats[0]["pages"][0]["path"] == "pub/page.html"
+    assert "folder" not in cats[0] and "owner" not in cats[0]   # nothing extra leaks
+    assert client.get("/api/public").status_code == 404           # token required
+    monkeypatch.setattr(shortlinks_server, "_OIDC_MODE", False)
+    assert client.get("/api/public", headers={"X-Generator-Token": TOKEN}).status_code == 404
+
+
+def _delete(client, identity, path):
+    return client.post("/api/delete", headers=as_user(identity), json={"path": path})
+
+
+def test_delete_oidc_permissions_and_trash(client, content):
+    (content / "shortlinks.json").write_text(json.dumps({"o": "owned/page.html", "x": "pub/page.html"}))
+    # Bob owns "owned": he can delete there
+    assert _delete(client, BOB, "owned/page.html").status_code == 200
+    assert not (content / "owned" / "page.html").exists()
+    trashed = list((content / ".trash").glob("*/owned/page.html"))
+    assert len(trashed) == 1
+    assert json.loads((content / "shortlinks.json").read_text()) == {"x": "pub/page.html"}
+    # Not his folder (no owner) / cannot see / admin can
+    assert _delete(client, BOB, "open/page.html").status_code == 403
+    assert _delete(client, BOB, "fin/page.html").status_code == 404
+    assert _delete(client, CAROL, "fin/page.html").status_code == 200
+    assert _delete(client, None, "open/page.html").status_code == 401
+
+
+@pytest.mark.parametrize("path", [
+    "../etc/passwd", "open/../pub/page.html", "open/meta.json", "open", "open/sub/page.html",
+    ".trash/x/page.html", "open/.hidden.html", "nope/page.html", "open/missing.html", "",
+])
+def test_delete_rejects_bad_paths(client, content, path):
+    (content / "open" / "meta.json").write_text("{}")
+    assert _delete(client, CAROL, path).status_code in (400, 404)
+    assert (content / "open" / "meta.json").exists()
+
+
+def test_delete_symlink_removes_link_only(client, content):
+    os.symlink("../fin/page.html", content / "pub" / "link.html")
+    assert _delete(client, CAROL, "pub/link.html").status_code == 200
+    assert (content / "fin" / "page.html").exists()
+
+
+def test_delete_basic_auth(client, content, monkeypatch):
+    import base64
+    monkeypatch.setattr(shortlinks_server, "_OIDC_MODE", False)
+    monkeypatch.setenv("BASIC_AUTH", "admin:secret")
+    good = {"Authorization": "Basic " + base64.b64encode(b"admin:secret").decode()}
+    bad = {"Authorization": "Basic " + base64.b64encode(b"admin:nope").decode()}
+    assert client.post("/api/delete", headers=bad, json={"path": "open/page.html"}).status_code == 401
+    assert client.post("/api/delete", headers=good, json={"path": "open/page.html"}).status_code == 200
+    monkeypatch.setattr(shortlinks_server, "_UPLOAD_ENABLED", False)
+    assert client.post("/api/delete", headers=good, json={"path": "pub/page.html"}).status_code == 403
+
+
+def test_delete_button_only_for_managers(client, content, cookie_identity, monkeypatch):
+    import generate
+    monkeypatch.setenv("OIDC_ISSUER_URL", "https://idp.invalid")
+    monkeypatch.setattr(generate, "oidc_logout_url", lambda: "")
+    shortlinks_server.set_index_context(_context(content))
+    cookie(client, "bob")
+    html = client.get("/_index", headers={"X-Generator-Token": TOKEN}).get_data(as_text=True)
+    assert 'class="edit-link-btn delete-btn"\n                  data-path="owned/page.html"' in html
+    assert 'data-path="open/page.html" data-title' not in html
+
+
+def test_symlink_into_other_folder_not_listed(content):
+    import generate
+    os.symlink("../fin/page.html", content / "pub" / "link.html")
+    pub = next(c for c in generate.build_context(content, "T")["categories"] if c["folder"] == "pub")
+    assert [p["path"] for p in pub["pages"]] == ["pub/page.html"]
+
+
+def _move(client, identity, src, dst):
+    return client.post("/api/move", headers=as_user(identity), json={"from": src, "to": dst})
+
+
+def test_move_rename_and_shortlinks_follow(client, content):
+    (content / "shortlinks.json").write_text(json.dumps({"o": "/owned/page.html", "x": "pub/page.html"}))
+    # Rename within a folder Bob owns
+    assert _move(client, BOB, "owned/page.html", "owned/renamed.html").status_code == 200
+    assert (content / "owned" / "renamed.html").exists()
+    assert not (content / "owned" / "page.html").exists()
+    assert json.loads((content / "shortlinks.json").read_text()) == {"o": "/owned/renamed.html", "x": "pub/page.html"}
+    # Move to a folder he can access (pub is public); short link follows
+    assert _move(client, BOB, "owned/renamed.html", "pub/from-bob.html").status_code == 200
+    assert (content / "pub" / "from-bob.html").exists()
+    assert json.loads((content / "shortlinks.json").read_text())["o"] == "/pub/from-bob.html"
+
+
+def test_move_permissions(client, content):
+    # Source needs manage rights; destination needs access
+    assert _move(client, BOB, "open/page.html", "open/x.html").status_code == 403
+    assert _move(client, BOB, "fin/page.html", "fin/x.html").status_code == 404
+    r = _move(client, BOB, "owned/page.html", "fin/x.html")
+    assert r.status_code == 400 and not (content / "fin" / "x.html").exists()
+    assert (content / "owned" / "page.html").exists()
+    assert _move(client, None, "owned/page.html", "owned/x.html").status_code == 401
+    # Admin can move anywhere
+    assert _move(client, CAROL, "fin/page.html", "open/from-fin.html").status_code == 200
+
+
+def test_move_never_overwrites_or_changes_type(client, content):
+    (content / "owned" / "other.html").write_text("other")
+    r = _move(client, BOB, "owned/page.html", "owned/other.html")
+    assert r.status_code == 409
+    assert (content / "owned" / "other.html").read_text() == "other"
+    assert (content / "owned" / "page.html").exists()
+    assert _move(client, BOB, "owned/page.html", "owned/page.png").status_code == 400
+    assert _move(client, BOB, "owned/page.html", "owned/page.html").status_code == 400
+
+
+@pytest.mark.parametrize("dst", [
+    "owned/.hidden.html", "owned/meta.json", "../page.html", "owned/sub/x.html",
+    ".trash/x.html", "nope/x.html", "owned/a\\b.html", "owned/a\nb.html", "", "owned/",
+])
+def test_move_rejects_bad_destinations(client, content, dst):
+    assert _move(client, CAROL, "owned/page.html", dst).status_code in (400, 404)
+    assert (content / "owned" / "page.html").exists()
+
+
+def test_move_cannot_reach_server_files(client, content):
+    (content / "open" / "meta.json").write_text("{}")
+    assert _move(client, CAROL, "open/meta.json", "open/meta.html").status_code == 400
+    assert (content / "open" / "meta.json").exists()
+
+
+def test_move_symlink_rename_only(client, content):
+    os.symlink("page.html", content / "pub" / "link.html")
+    assert _move(client, CAROL, "pub/link.html", "open/link.html").status_code == 400
+    assert _move(client, CAROL, "pub/link.html", "pub/alias.html").status_code == 200
+    assert os.readlink(content / "pub" / "alias.html") == "page.html"
+
+
+def test_move_basic_auth(client, content, monkeypatch):
+    import base64
+    monkeypatch.setattr(shortlinks_server, "_OIDC_MODE", False)
+    monkeypatch.setenv("BASIC_AUTH", "admin:secret")
+    good = {"Authorization": "Basic " + base64.b64encode(b"admin:secret").decode()}
+    body = {"from": "open/page.html", "to": "pub/moved.html"}
+    assert client.post("/api/move", json=body).status_code == 401
+    assert client.post("/api/move", headers=good, json=body).status_code == 200
+    assert (content / "pub" / "moved.html").exists()
+
+
+def test_move_button_only_for_managers(client, content, cookie_identity, monkeypatch):
+    import generate
+    monkeypatch.setenv("OIDC_ISSUER_URL", "https://idp.invalid")
+    monkeypatch.setattr(generate, "oidc_logout_url", lambda: "")
+    shortlinks_server.set_index_context(_context(content))
+    cookie(client, "bob")
+    html = client.get("/_index", headers={"X-Generator-Token": TOKEN}).get_data(as_text=True)
+    assert html.count('onclick="openMove(event, this)"') == 1
+    assert '<option value="owned">' in html and '<option value="fin">' not in html
+
+
+# ── A restricted folder that loses its meta.json fails closed ────────────────
+
+def test_restricted_folder_losing_meta_json_is_admin_only(content):
+    assert access.folder_acl(content, "fin").mode == access.GROUP
+    (content / "fin" / "meta.json").unlink()
+    assert access.folder_acl(content, "fin").mode == access.DENY
+    assert not access.uri_allowed(content, "/fin/page.html", ALICE)
+    assert not access.uri_allowed(content, "/fin/page.html", BOB)
+    assert access.uri_allowed(content, "/fin/page.html", CAROL)   # admin
+
+
+def test_lost_restriction_survives_a_restart(content):
+    assert access.folder_acl(content, "mine").mode == access.PRIVATE
+    (content / "mine" / "meta.json").unlink()
+    access.clear_caches()
+    access.forget_state()          # as if the generator restarted
+    assert access.folder_acl(content, "mine").mode == access.DENY
+
+
+def test_folder_never_restricted_keeps_signed_in_default(content):
+    assert access.folder_acl(content, "open").mode == access.AUTHENTICATED
+    (content / "pub" / "meta.json").unlink()   # public → no meta: signed-in users
+    assert access.folder_acl(content, "pub").mode == access.AUTHENTICATED
+
+
+def test_explicitly_opening_a_folder_clears_the_restriction(content):
+    assert access.folder_acl(content, "fin").mode == access.GROUP
+    (content / "fin" / "meta.json").write_text('{"access": "authenticated"}')
+    assert access.folder_acl(content, "fin").mode == access.AUTHENTICATED
+    (content / "fin" / "meta.json").unlink()
+    assert access.folder_acl(content, "fin").mode == access.AUTHENTICATED
+
+
+def test_malformed_meta_does_not_clear_the_restriction(content):
+    assert access.folder_acl(content, "fin").mode == access.GROUP
+    (content / "fin" / "meta.json").write_text("{oops")
+    assert access.folder_acl(content, "fin").mode == access.DENY
+    (content / "fin" / "meta.json").unlink()
+    assert access.folder_acl(content, "fin").mode == access.DENY
+
+
+def test_restriction_state_file_is_a_dot_file(content):
+    access.folder_acl(content, "fin")
+    state = content / access.STATE_FILENAME
+    assert state.name.startswith(".")
+    assert "fin" in json.loads(state.read_text())["restricted"]

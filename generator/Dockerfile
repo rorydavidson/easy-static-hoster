@@ -20,6 +20,11 @@ RUN python -m pytest tests/ -v && touch /tmp/.tests-passed
 # ── Production stage ────────────────────────────────────────
 FROM base AS production
 
+# Shown in the index footer and on the sign-in page; CI passes
+# `git describe --tags` (e.g. 1.1-52-g7ebf279), local builds say "dev"
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+
 # su-exec: lightweight tool to drop from root to appuser after fixing volume ownership
 RUN apk add --no-cache su-exec
 

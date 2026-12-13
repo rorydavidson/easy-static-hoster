@@ -102,6 +102,12 @@ jobs:
       - name: Smoke test the stack
         run: sh .github/scripts/smoke-test.sh
 
+      # OIDC access control end to end: real nginx and generator, a stub in
+      # place of oauth2-proxy, and every protected file asked for by every
+      # persona and in every path spelling
+      - name: Security tests (folder access)
+        run: sh .github/scripts/security-test.sh
+
       # OIDC mode against a throwaway Keycloak: private, group-restricted,
       # admin and config files must not be served to the wrong people
       - name: End-to-end security tests

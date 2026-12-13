@@ -132,6 +132,19 @@ def test_branding_exposes_nothing_else(cookies, path):
             assert marker(name).encode() not in resp.body, f"{viewer} {path}: leaked {name}"
 
 
+def test_branding_does_not_follow_symlinks(cookies, area):
+    """/_branding/ skips the folder check, so a planted symlink must not
+    turn it into a way to read a restricted file."""
+    site = CONTENT / ".site"
+    (site / "logo.png").rename(site / "logo.png.bak")
+    (site / "logo.png").symlink_to("../finance-reports/q3.html")
+    try:
+        assert_denied(raw_request("/_branding/logo"), TARGET, "symlinked logo")
+    finally:
+        (site / "logo.png").unlink()
+        (site / "logo.png.bak").rename(site / "logo.png")
+
+
 def test_non_admin_cannot_change_branding(cookies):
     resp = raw_request("/api/branding/logo", method="POST", cookie=cookies["bob"],
                        headers={"X-Filename": "logo.png", "Content-Type": "image/png"},
@@ -210,6 +223,24 @@ def test_control_check_symlink_works_for_permitted_user(cookies):
     assert_served(raw_request("/public-docs/sneaky.html", cookie=cookies["alice"]), TARGET)
 
 
+# ── Landing page: public folders only ────────────────────────────────────────
+
+def test_public_listing_for_sign_in_page(cookies):
+    resp = raw_request("/api/public")
+    assert resp.status == 200
+    data = json.loads(resp.body)
+    paths = {p["path"] for c in data["categories"] for p in c["pages"]}
+    assert "public-docs/welcome.html" in paths
+    assert all(p.startswith("public-docs/") for p in paths), paths
+    for name in RESTRICTED_NAMES:
+        assert name.encode() not in resp.body, name
+    assert data.get("version")
+
+
+def test_version_shown_on_index(cookies):
+    assert b"app-version" in raw_request("/", cookie=cookies["bob"]).body
+
+
 # ── Index and short links ────────────────────────────────────────────────────
 
 RESTRICTED_NAMES = ["finance-reports", "q3.html", "support-tickets", "queue.html",
@@ -221,10 +252,9 @@ RESTRICTED_NAMES = ["finance-reports", "q3.html", "support-tickets", "queue.html
                                   "/public-docs/../index.html", "/index.html?x=1"])
 def test_anonymous_index_lists_only_public_folders(cookies, path):
     resp = raw_request(path)
-    if resp.status == 200:
-        assert b"welcome.html" in resp.body
-    else:
-        assert resp.status in (403, 404)
+    # Signed-out visitors get the sign-in page, which lists public folders
+    # itself from /api/public (see test_public_listing_for_sign_in_page)
+    assert resp.status in (403, 404), resp.status
     for name in RESTRICTED_NAMES:
         assert name.encode() not in resp.body, f"{path}: index names {name}"
 
@@ -341,6 +371,12 @@ def test_api_cannot_widen_or_reach_other_groups_folders(cookies):
     # His group's folder, but neither owner nor admin
     assert _api(bob, "/api/access", {"folder": "support-tickets", "access": "public"}).status == 403
     # Upload into, and short links to, a folder he cannot open
+    # Delete or move a file out of, or into, a folder he cannot open
+    assert _api(bob, "/api/delete", {"path": "finance-reports/q3.html"}).status in (403, 404)
+    assert _api(bob, "/api/move", {"from": "finance-reports/q3.html",
+                                    "to": "support-tickets/q3.html"}).status in (403, 404)
+    assert _api(bob, "/api/move", {"from": "support-tickets/queue.html",
+                                    "to": "public-docs/queue.html"}).status in (403, 404)
     up = _api(bob, "/api/upload", headers={"X-Folder": "finance-reports", "X-Filename": "q3.html",
                                            "Content-Type": "text/html"}, body=b"<p>overwritten</p>")
     assert up.status == 400
@@ -351,6 +387,9 @@ def test_api_cannot_widen_or_reach_other_groups_folders(cookies):
                          ("alice-private", "private")):
         assert json.loads((CONTENT / folder / "meta.json").read_text())["access"] == mode
     assert "leak" not in json.loads((CONTENT / "shortlinks.json").read_text())
+    assert (CONTENT / "support-tickets" / "queue.html").exists()
+    assert not (CONTENT / "support-tickets" / "q3.html").exists()
+    assert not (CONTENT / "public-docs" / "queue.html").exists()
 
 
 # ── Renames and moves: visibility follows the folder a file is in now ────────
@@ -423,7 +462,8 @@ def test_restricted_folder_renamed_keeps_its_restriction(cookies, area):
     for viewer in ("anon", "bob"):
         assert_denied(raw_request(new, cookie=cookies[viewer]), path, f"{viewer} {new}")
     assert_served(raw_request(new, cookie=cookies["alice"]), path)
-    assert raw_request("/" + path, cookie=cookies["alice"]).status == 404
+    # The old name is remembered as restricted, so it answers 403, not 404
+    assert_denied(raw_request("/" + path, cookie=cookies["alice"]), path, "old name")
 
     wait_for(lambda: f"{area}-new" in raw_request("/", cookie=cookies["alice"]).text,
              "alice's index to show the renamed folder")
@@ -494,11 +534,22 @@ def test_corrupted_meta_json_fails_closed(cookies, area):
     assert_served(raw_request("/" + path, cookie=cookies["carol"]), path)
 
 
-def test_removed_meta_json_never_exposes_to_anonymous(cookies, area):
-    """Without meta.json a folder falls back to "any signed-in user"; it must
-    never fall back to public."""
+def test_restricted_folder_losing_meta_json_fails_closed(cookies, area):
+    """A group folder whose meta.json disappears (botched rsync, stray rm)
+    becomes admin-only, not open to every signed-in user."""
     path = _put(f"{area}-x", "report.html", FIN)
+    assert_served(raw_request("/" + path, cookie=cookies["alice"]), path)  # seen restricted
     (CONTENT / f"{area}-x" / "meta.json").unlink()
+    for viewer in ("anon", "alice", "bob"):
+        assert_denied(raw_request("/" + path, cookie=cookies[viewer]), path, viewer)
+    assert_served(raw_request("/" + path, cookie=cookies["carol"]), path)
+    assert not (CONTENT / ".access-state.json").exists() or \
+        raw_request("/.access-state.json", cookie=cookies["carol"]).status == 404
+
+
+def test_folder_never_restricted_keeps_signed_in_default(cookies, area):
+    path = _put(f"{area}-x", "notes.html")
+    assert_served(raw_request("/" + path, cookie=cookies["bob"]), path)
     assert_denied(raw_request("/" + path), path)
 
 

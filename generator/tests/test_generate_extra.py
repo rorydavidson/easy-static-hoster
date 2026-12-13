@@ -343,6 +343,19 @@ def test_symlink_into_another_folder_does_not_reveal_its_title(tmp_path):
     context = generate.build_context(content_dir, "Test")
     pub = next(c for c in context["categories"] if c["folder"] == "pub")
     titles = {p["path"]: p["title"] for p in pub["pages"]}
-    assert titles["pub/q3-link.html"] == "Q3 Link"
+    assert "pub/q3-link.html" not in titles
     assert titles["pub/local-link.html"] == "Local"   # same folder: fine
     assert "Q3 layoffs plan" not in str(pub)
+
+
+def test_version_in_rendered_index(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_VERSION", "1.2-3-gabc1234")
+    content_dir = tmp_path / "content"
+    content_dir.mkdir()
+    generate.render_index(content_dir, "Site")
+    assert "v1.2-3-gabc1234" in (content_dir / "index.html").read_text()
+
+
+def test_version_defaults_to_dev(monkeypatch):
+    monkeypatch.delenv("APP_VERSION", raising=False)
+    assert generate.app_version() == "dev"

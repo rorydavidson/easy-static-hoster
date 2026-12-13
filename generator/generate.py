@@ -133,6 +133,11 @@ def oidc_logout_url() -> str:
     return f"{endpoint}{separator}client_id={quote(client_id, safe='')}"
 
 
+def app_version() -> str:
+    """The build's version, baked into the image (APP_VERSION build arg)."""
+    return os.environ.get("APP_VERSION", "").strip() or "dev"
+
+
 # ── Index builder ─────────────────────────────────────────────────────────────
 
 def _stays_in_folder(path: Path, folder: Path) -> bool:
@@ -177,9 +182,13 @@ def build_context(content_dir: Path, site_title: str) -> dict:
 
             rel_path = f"{folder.name}/{f.name}"
             stat = f.stat()
-            # A symlink into another folder may point at a page this
-            # category's viewers cannot open; don't show its <title>
-            title = extract_title(f) if _stays_in_folder(f, folder) else None
+            if not _stays_in_folder(f, folder):
+                # A symlink into another folder may point at a page this
+                # category's viewers cannot open: listing it here would show
+                # its <title> past that folder's access. nginx checks both.
+                log.warning("Not listing %s/%s: it links outside its folder", folder.name, f.name)
+                continue
+            title = extract_title(f)
             entry = {
                 # Prefer <title> tag; fall back to humanized filename.
                 # Strip leading underscores from stem before humanizing so
@@ -236,6 +245,7 @@ def build_context(content_dir: Path, site_title: str) -> dict:
         "categories": categories,
         "total_pages": total_pages,
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "version": app_version(),
         # Upload button is shown when any auth mechanism is configured.
         "upload_enabled": bool(
             os.environ.get("BASIC_AUTH", "").strip()
@@ -307,6 +317,8 @@ class ContentHandler(FileSystemEventHandler):
         self._own_outputs = {
             str(content_dir / INDEX_FILENAME),
             str(content_dir / INDEX_TMP_FILENAME),
+            str(content_dir / access.STATE_FILENAME),
+            str(content_dir / (access.STATE_FILENAME + ".tmp")),
         }
         self._timer: threading.Timer | None = None
         self._lock = threading.Lock()
@@ -365,7 +377,8 @@ def main() -> None:
         raise SystemExit(1)
 
     log.info(
-        "EasyHoster generator starting — content: %s, title: %s",
+        "EasyHoster %s generator starting — content: %s, title: %s",
+        app_version(),
         content_dir,
         args.title,
     )
