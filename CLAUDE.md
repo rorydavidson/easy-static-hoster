@@ -90,7 +90,7 @@ docker compose build && docker compose up -d
 | `OIDC_ALLOWED_GROUP` | (unset)        | Required OIDC group for access (e.g. `easyhoster-users`) |
 | `OIDC_GROUPS_CLAIM`  | `groups`       | JWT claim containing group membership list       |
 | `CONTENT_SANDBOX`    | `true`         | Set `false` to drop the hosted-page sandbox (breaks `fetch()` of own files, `localStorage`) |
-| `TRUSTED_PROXIES`    | (unset)        | CIDRs allowed to set the client IP via `X-Forwarded-For`; `auto` = Docker networks nginx is attached to (nginx-proxy overlay default); OIDC overlay defaults to RFC-1918 ranges |
+| `TRUSTED_PROXIES`    | (unset)        | CIDRs allowed to set the client IP via `X-Forwarded-For`; `auto` = Docker networks nginx is attached to (default in both nginx-proxy overlays); unset elsewhere, including the plain OIDC overlay where nginx faces clients directly |
 | `GENERATOR_TOKEN`    | (unset)        | OIDC mode: **required** by the overlay. Shared secret nginx injects as `X-Generator-Token` on calls to the generator; the generator rejects requests missing it, preventing other Docker-network containers spoofing identity headers. Characters `A-Za-z0-9+/=_-` only |
 | `OIDC_ADMIN_GROUP`   | (unset)        | OIDC mode: members see every folder and can change any folder's access |
 | `PUBLIC_FOLDERS`     | `admin`        | OIDC mode: who may set a folder to public — `admin`, `owner` or `off` |
