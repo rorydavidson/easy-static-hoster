@@ -8,6 +8,7 @@ POST /api/upload       → upload an HTML file to an existing category folder
                          (only active when BASIC_AUTH env var is set)
 POST /api/mkdir        → create a category folder
 POST /api/access       → change a folder's access (OIDC; admins and owners)
+POST /api/move         → rename a file and/or move it to another folder
 POST /api/delete       → move a file to CONTENT_DIR/.trash/ (Basic Auth
                          credentials; in OIDC mode admins and folder owners)
 
@@ -389,6 +390,52 @@ def handle_upload():
 TRASH_DIRNAME = ".trash"
 
 
+def _split_page_path(rel: str) -> "tuple[str, str] | None":
+    """'folder/file.ext' → (folder, file), or None if it is not exactly that.
+
+    Neither part may be empty, start with a dot or contain a backslash, and
+    the file must be a type uploads accept, so meta.json, shortlinks.json
+    and dot-files stay out of reach of the file-management endpoints.
+    """
+    parts = rel.strip().lstrip("/").split("/")
+    if len(parts) != 2 or any(not p or p.startswith(".") or "\\" in p for p in parts):
+        return None
+    if any(ord(c) < 32 or c == "\x7f" for c in parts[1]):
+        return None
+    if Path(parts[1]).suffix.lower() not in _ALLOWED_SUFFIXES:
+        return None
+    return parts[0], parts[1]
+
+
+def _category_dir(folder: str) -> "Path | None":
+    """The category folder's path if it is a real top-level folder, else None."""
+    folder_path = CONTENT_DIR / folder
+    try:
+        if (folder_path.is_dir() and _is_inside_content_dir(folder_path)
+                and folder_path.resolve().parent == CONTENT_DIR.resolve()):
+            return folder_path
+    except OSError:
+        pass
+    return None
+
+
+def _repoint_shortlinks(old: str, new: "str | None") -> None:
+    """Point short links for `old` at `new`, or drop them if new is None."""
+    with _shortlinks_lock:
+        links = load_shortlinks()
+        updated = {}
+        for k, v in links.items():
+            if v.lstrip("/") != old:
+                updated[k] = v
+            elif new is not None:
+                updated[k] = ("/" if v.startswith("/") else "") + new
+        if updated != links:
+            try:
+                save_shortlinks(updated)
+            except Exception as exc:
+                log.error("Could not update short links to %s: %s", old, exc)
+
+
 @app.route('/api/delete', methods=['POST'])
 def handle_delete():
     """Delete a file in a category folder by moving it to .trash/.
@@ -405,22 +452,16 @@ def handle_delete():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "invalid JSON"}), 400
-    rel = str(data.get("path", "")).strip().lstrip("/")
-    parts = rel.split("/")
-    if (len(parts) != 2 or any(not p or p.startswith(".") or "\\" in p for p in parts)):
+    parsed = _split_page_path(str(data.get("path", "")))
+    if parsed is None:
         return jsonify({"error": "invalid path"}), 400
-    folder, filename = parts
-    if Path(filename).suffix.lower() not in _ALLOWED_SUFFIXES:
-        return jsonify({"error": "only HTML and image files can be deleted"}), 400
+    folder, filename = parsed
+    rel = f"{folder}/{filename}"
 
-    folder_path = CONTENT_DIR / folder
-    target = folder_path / filename
-    try:
-        if (not folder_path.is_dir() or not _is_inside_content_dir(folder_path)
-                or folder_path.resolve().parent != CONTENT_DIR.resolve()):
-            return jsonify({"error": "file not found"}), 404
-    except OSError:
+    folder_path = _category_dir(folder)
+    if folder_path is None:
         return jsonify({"error": "file not found"}), 404
+    target = folder_path / filename
 
     if _OIDC_MODE:
         identity = _api_identity()
@@ -446,18 +487,90 @@ def handle_delete():
         log.error("Delete of %s failed: %s", rel, exc)
         return jsonify({"error": "failed to delete"}), 500
 
-    with _shortlinks_lock:
-        links = load_shortlinks()
-        kept = {k: v for k, v in links.items() if v.lstrip("/") != rel}
-        if kept != links:
-            try:
-                save_shortlinks(kept)
-            except Exception as exc:
-                log.error("Could not remove short links to %s: %s", rel, exc)
+    _repoint_shortlinks(rel, None)
 
     log.info("Deleted %s (moved to %s/%s/) by %s", rel, TRASH_DIRNAME, stamp, who)
     _rebuild_now()
     return jsonify({"ok": True, "path": rel})
+
+
+# Serialises the exists-check and rename so two moves can't clobber a file
+_move_lock = threading.Lock()
+
+
+@app.route('/api/move', methods=['POST'])
+def handle_move():
+    """Rename a file, move it to another category folder, or both.
+
+    JSON body: {"from": "folder/old.html", "to": "other/new.html"}. The file
+    type cannot change and an existing file is never overwritten. Short links
+    follow the file. OIDC: the source folder needs manage rights (a move is a
+    delete there) and the destination needs access (as an upload would).
+    """
+    if not _UPLOAD_ENABLED:
+        return jsonify({"error": "move not available"}), 403
+    if not _check_upload_auth():
+        return jsonify({"error": "invalid credentials"}), 401
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid JSON"}), 400
+    src = _split_page_path(str(data.get("from", "")))
+    if src is None:
+        return jsonify({"error": "invalid source path"}), 400
+    dst = _split_page_path(str(data.get("to", "")))
+    if dst is None:
+        return jsonify({"error": "invalid name: it cannot start with a dot, and must be an HTML or image file"}), 400
+    src_rel, dst_rel = "/".join(src), "/".join(dst)
+    if Path(src[1]).suffix.lower() != Path(dst[1]).suffix.lower():
+        return jsonify({"error": f"the file type cannot change (keep {Path(src[1]).suffix})"}), 400
+    if src_rel == dst_rel:
+        return jsonify({"error": "nothing to change"}), 400
+
+    src_dir = _category_dir(src[0])
+    if src_dir is None:
+        return jsonify({"error": "file not found"}), 404
+    dst_dir = _category_dir(dst[0])
+
+    if _OIDC_MODE:
+        identity = _api_identity()
+        src_acl = access.folder_acl(CONTENT_DIR, src[0])
+        if not access.can_access(identity, src_acl):
+            return jsonify({"error": "file not found"}), 404
+        if not access.can_manage(identity, src_acl):
+            return jsonify({"error": "only the folder's owner or an admin can move or rename files"}), 403
+        if dst_dir is not None and not access.can_access(identity, access.folder_acl(CONTENT_DIR, dst[0])):
+            dst_dir = None
+        who = identity.principal if identity else "?"
+    else:
+        who = "basic-auth user"
+    if dst_dir is None:
+        return jsonify({"error": f"folder '{dst[0]}' not found"}), 400
+
+    source = src_dir / src[1]
+    dest = dst_dir / dst[1]
+    if not (source.is_file() or source.is_symlink()):
+        return jsonify({"error": "file not found"}), 404
+    # A relative symlink would point somewhere else from another folder
+    if source.is_symlink() and src[0] != dst[0]:
+        return jsonify({"error": "a symlink can be renamed but not moved to another folder"}), 400
+
+    with _move_lock:
+        # lexists: a dangling symlink still occupies the name
+        if os.path.lexists(dest) and not (
+                src[0] == dst[0] and src[1].lower() == dst[1].lower()
+                and os.path.samefile(source, dest)):
+            return jsonify({"error": f"'{dst_rel}' already exists"}), 409
+        try:
+            os.rename(source, dest)
+        except Exception as exc:
+            log.error("Move of %s to %s failed: %s", src_rel, dst_rel, exc)
+            return jsonify({"error": "failed to move the file"}), 500
+
+    _repoint_shortlinks(src_rel, dst_rel)
+    log.info("Moved %s to %s by %s", src_rel, dst_rel, who)
+    _rebuild_now()
+    return jsonify({"ok": True, "from": src_rel, "to": dst_rel})
 
 
 @app.route('/api/mkdir', methods=['POST'])

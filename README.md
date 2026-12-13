@@ -469,13 +469,16 @@ docker compose build && docker compose up -d
 
 ### Tests and CI
 
-Every pull request runs `.github/workflows/ci.yml`: the Python tests, shellcheck and `docker compose config` on every overlay, both image builds, an `nginx -t` check of each auth mode, and a smoke test of the running stack. The last two are plain scripts you can run locally after building:
+Every pull request runs `.github/workflows/ci.yml`: the Python tests, shellcheck and `docker compose config` on every overlay, both image builds, an `nginx -t` check of each auth mode, a smoke test of the running stack, and a security suite for folder access. The last three are plain scripts you can run locally after building:
 
 ```bash
 docker compose build
 sh .github/scripts/check-nginx-modes.sh rorydavidson/easy-static-hoster-nginx:latest
 sh .github/scripts/smoke-test.sh
+sh .github/scripts/security-test.sh
 ```
+
+**Security tests.** `security-test.sh` starts the OIDC stack with a stub in place of oauth2-proxy (`.github/scripts/security/`), so no identity provider is needed. It fills a content folder with one folder per access mode (plus hidden, malformed, nested, symlinked, root-level, trashed and temporary files), each file holding a unique `SECRET-…` marker. It then asks for every file as six personas: anonymous, a forged cookie, a user outside `OIDC_ALLOWED_GROUP`, two ordinary users and an admin. Any success, or any response containing a marker, where the persona shouldn't have access is a failure. It also tries about 20 path spellings (`//`, `%2e%2e`, `%2F`, case, `;`, `%00`, symlink hops), range and conditional requests, spoofed identity headers, the listings (`/`, `/api/public`, the sign-in page, the `index.html` on disk), short links, the write APIs, and calling the generator directly without its token. Positive controls check that the same files reach the people who should see them, so a broken stack can't pass by refusing everything. `generator/tests/test_security.py` covers the same ground in pytest, without Docker. Set `VERBOSE=1` to list every check.
 
 ---
 

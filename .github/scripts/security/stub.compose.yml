@@ -1,0 +1,9 @@
+# Test-only overlay for security-test.sh: replaces oauth2-proxy with a stub
+# so the OIDC stack runs without an identity provider.
+services:
+  oauth2-proxy:
+    image: python:3.12-alpine
+    command: !override ["python", "/stub/oauth2_proxy_stub.py"]
+    volumes: !override
+      - ./oauth2-proxy:/templates:ro
+      - ./.github/scripts/security:/stub:ro
