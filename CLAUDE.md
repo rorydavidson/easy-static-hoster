@@ -76,6 +76,10 @@ docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d
 
 # Rebuild after code changes
 docker compose build && docker compose up -d
+
+# Update a deployment (git pull + image pull + restart oauth2-proxy, which
+# only reads oauth2-proxy/sign_in.html at startup)
+./update.sh
 ```
 
 ## Environment Variables
@@ -164,4 +168,4 @@ The generated snippets (`api_auth.conf`, `oidc_auth_location.conf`, `index_locat
 - Not a CMS — no editing interface
 - Not a web app framework — no server-side rendering of content files
 - Not a CDN — designed for internal/team use, not public traffic at scale
-- Not a file manager — upload, new category and delete (to `.trash`) only; no rename, move or edit. Bulk work is done via filesystem/scp/rsync
+- Not a file manager — upload, new category, rename/move and delete (to `.trash`) only; no editing. Bulk work is done via filesystem/scp/rsync

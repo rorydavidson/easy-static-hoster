@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Shellcheck
-        run: shellcheck nginx/entrypoint.sh generator/entrypoint.sh .github/scripts/*.sh
+        run: shellcheck nginx/entrypoint.sh generator/entrypoint.sh update.sh .github/scripts/*.sh
 
       - name: Validate compose files
         env:

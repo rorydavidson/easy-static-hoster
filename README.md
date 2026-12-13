@@ -439,6 +439,14 @@ The site is served by nginx on the configured `PORT` (default `4180`, as before)
 
 > **Upgrading from an earlier version:** oauth2-proxy used to sit in front of nginx. It now sits behind it, so the published port belongs to nginx and `GENERATOR_TOKEN` is required. The redirect URI (`/oauth2/callback`) is unchanged.
 
+### Public folders on the sign-in page
+
+Signed-out visitors land on the sign-in page, which lists folders whose access is **Public** (set by an admin from a folder's access menu, or `"access": "public"` in its `meta.json`; see `PUBLIC_FOLDERS`). If a public folder does not show there:
+
+1. Check the footer of the sign-in page shows a version (`… · v1.1-…`). If it doesn't, oauth2-proxy is serving an old template: run `docker compose restart oauth2-proxy` (or `./update.sh`).
+2. `curl -s https://<your-host>/api/public` should list the folder. If it is missing, check the folder's `meta.json` has `"access": "public"` and no `"hidden": true`, and that the folder is directly under `CONTENT_DIR`.
+3. If `/api/public` answers 401 or 404, nginx or the generator image is older than the sign-in page: `docker compose pull && docker compose up -d`.
+
 ### OIDC + nginx-proxy
 
 If you also run behind nginx-proxy, use the additional `docker-compose.oidc-nginx-proxy.yml` overlay. It attaches nginx to the nginx-proxy network and tells oauth2-proxy its public callback URL.
@@ -460,6 +468,22 @@ VIRTUAL_HOST=reports.example.com
 > **Note:** Do not combine `docker-compose.nginx-proxy.yml` with `docker-compose.oidc.yml` directly — use `docker-compose.oidc-nginx-proxy.yml` instead, which also sets oauth2-proxy's public callback URL.
 
 ---
+
+## Updating
+
+From the checkout the stack runs from:
+
+```bash
+./update.sh
+```
+
+It runs `git pull`, `docker compose pull` and `docker compose up -d`, then restarts oauth2-proxy if it is running. That restart matters in OIDC mode: oauth2-proxy reads the sign-in page template (`oauth2-proxy/sign_in.html`, mounted from the checkout) only when it starts, and `up -d` leaves it running when only the template changed, so the old sign-in page would keep being served. The script uses your plain `docker compose` setup, so if you run with overlays, list them in `.env`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.oidc.yml
+```
+
+The version it prints (e.g. `1.1-60-gabc1234`) is also shown in the footer of the index and of the sign-in page, so you can check which build a browser is seeing. On the sign-in page, the version and the public folder list both come from the generator: if neither shows, see the troubleshooting note under [OIDC / SSO authentication](#oidc--sso-authentication).
 
 ## Common commands
 
