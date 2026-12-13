@@ -143,6 +143,7 @@ def filter_context(context: dict, identity: "access.Identity | None") -> dict:
     filtered["user_name"] = identity.principal if identity else ""
     filtered["user_groups"] = sorted(identity.groups) if identity else []
     filtered["is_admin"] = bool(identity and identity.is_admin)
+    filtered["admin_group"] = access.admin_group()
     filtered["public_folders"] = _public_policy()
     # Anonymous visitors get a read-only index
     filtered["upload_enabled"] = context["upload_enabled"] and identity is not None
@@ -564,6 +565,12 @@ def start(content_dir: Path | None = None) -> None:
 
     log.info("Shortlinks server starting on port %d with waitress", PORT)
     from waitress import serve
+    if _OIDC_MODE:
+        if access.admin_group():
+            log.info("Folder admins: members of OIDC group '%s'", access.admin_group())
+        else:
+            log.warning("OIDC_ADMIN_GROUP is not set: nobody can change the access "
+                        "of folders that have no owner")
     if _OIDC_MODE and not _GENERATOR_TOKEN:
         log.warning("GENERATOR_TOKEN is not set: any container on the Docker "
                     "network could forge identity headers to the generator")
