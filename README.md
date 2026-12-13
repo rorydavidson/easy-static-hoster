@@ -14,7 +14,7 @@ Two Docker containers share a content directory on your host machine (two more a
 
 - **generator** — watches the content directory and rebuilds `index.html` whenever files change
 - **nginx** — serves the index and all static files (HTML, images, CSS, etc.)
-- **oauth2-proxy** *(OIDC mode only)* — handles SSO login via Keycloak, Google, Azure AD, etc.
+- **oauth2-proxy** *(OIDC mode only)* — handles SSO login via Keycloak, Google, Azure AD, etc. (behind nginx, which asks it about every request)
 - **redis** *(OIDC mode only)* — stores session data server-side so cookies stay small (required for users with many OIDC groups)
 
 The index groups pages by top-level folder (each folder = one category) and shows the last-modified date beside each page name. Empty categories appear in the index immediately with a placeholder row — no file required.
@@ -178,8 +178,8 @@ cp .env.example .env
 | `PORT`         | `8080`        | Host port to expose                                |
 | `BASIC_AUTH`   | *(unset)*     | Credentials for upload — set to `username:password`. Also enables the upload and new-category buttons. |
 | `AUTH_GLOBAL`  | *(unset)*     | Set to `true` to lock the **entire site** with the same credentials (requires `BASIC_AUTH`). |
-| `CONTENT_SANDBOX` | `true`     | On public sites, hosted pages are served with a `Content-Security-Policy: sandbox` header so their scripts cannot touch the index or the upload API. Set to `false` if a page needs `fetch()` of its own files, `localStorage`, or iframes of other hosted pages. Not applied with OIDC or `AUTH_GLOBAL` (see Security). |
-| `TRUSTED_PROXIES` | *(unset)*  | Comma-separated CIDRs of reverse proxies allowed to set the client IP via `X-Forwarded-For`. Leave unset when nginx is exposed directly. `auto` trusts only the Docker networks nginx is attached to. The nginx-proxy overlay defaults to `auto`; the OIDC overlay defaults to the private ranges. |
+| `CONTENT_SANDBOX` | `true`     | On public sites, hosted pages are served with a `Content-Security-Policy: sandbox` header so their scripts cannot touch the index or the upload API. Set to `false` if a page needs `fetch()` of its own files, `localStorage`, or iframes of other hosted pages. Not applied with `AUTH_GLOBAL`, nor with OIDC except for public folders (see Security). |
+| `TRUSTED_PROXIES` | *(unset)*  | Comma-separated CIDRs of reverse proxies allowed to set the client IP via `X-Forwarded-For`. Leave unset when nginx is exposed directly. `auto` trusts only the Docker networks nginx is attached to. The nginx-proxy overlays default to `auto`. |
 
 **OIDC variables** (used with `docker-compose.oidc.yml` — mutually exclusive with `BASIC_AUTH`):
 
@@ -192,6 +192,9 @@ cp .env.example .env
 | `OIDC_COOKIE_SECURE` | `false`    | Set to `true` when running behind TLS                        |
 | `OIDC_ALLOWED_GROUP` | *(unset)*  | **Required.** OIDC group a user must belong to for access (e.g. `easyhoster-users`) |
 | `OIDC_GROUPS_CLAIM`  | `groups`   | JWT claim containing the user's group list (change if your provider uses a different claim name) |
+| `GENERATOR_TOKEN`    | *(unset)*  | **Required.** Shared secret between nginx and the generator — generate with `openssl rand -hex 32` |
+| `OIDC_ADMIN_GROUP`   | *(unset)*  | Members see every folder and can change any folder's access |
+| `PUBLIC_FOLDERS`     | `admin`    | Who may make a folder public: `admin`, `owner` or `off` |
 
 ### Auth modes at a glance
 
@@ -265,6 +268,10 @@ Add a `meta.json` file to any folder to control how it appears on the index:
 | `title`  | humanized folder name| Display name shown on the index              |
 | `order`  | `999`                | Sort order (lower numbers appear first)      |
 | `hidden` | `false`              | Set to `true` to hide the category from the index. Its files are still served to anyone with the URL, so this is not access control. |
+| `access` | `authenticated`      | OIDC mode only: who can see the folder and open its files. See [Folder access](#folder-access-oidc-mode). |
+| `groups` | —                    | OIDC mode, `"access": "group"`: the groups allowed in |
+| `users`  | —                    | OIDC mode, `"access": "private"`: the users allowed in (emails) |
+| `owner`  | set by the UI        | OIDC mode: the user who may change the folder's access (besides admins) |
 
 ---
 
@@ -281,6 +288,8 @@ Add a `meta.json` file to any folder to control how it appears on the index:
 - **Upload auth (Basic Auth)**: credentials validated server-side on every request via `Authorization: Basic` header — the browser never issues a `WWW-Authenticate` challenge so credentials are never cached
 - **Global auth (Basic Auth)**: set `AUTH_GLOBAL=true` to lock the entire site behind HTTP Basic Auth (nginx-enforced)
 - **OIDC / SSO**: oauth2-proxy handles the login flow via Keycloak, Google, Azure AD, or any OIDC-compatible provider — session-based, no credentials in the browser
+- **Per-folder access (OIDC)**: every hosted file is checked against its folder's access setting (public, signed-in users, groups, or private) before nginx serves it; the index only lists what the viewer may open. Checks fail closed: a broken `meta.json` or an unreachable oauth2-proxy denies access
+- **Generator token (OIDC)**: `GENERATOR_TOKEN` is a shared secret nginx adds to its requests to the generator, so no other container on the Docker network can forge a user's identity
 
 EasyHoster is designed for internal or small-team use. If you expose it publicly, use `AUTH_GLOBAL=true`, enable OIDC, or put it behind a reverse proxy that handles TLS.
 
@@ -336,7 +345,29 @@ Use the `docker-compose.oidc.yml` overlay to protect the entire site with an OID
 
 ### How it works
 
-An [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) container sits in front of nginx. Unauthenticated users see a branded sign-in page with the site logo and a **Sign in** button. Clicking it redirects to your OIDC provider to log in. After login, oauth2-proxy checks that the user belongs to the required group (`OIDC_ALLOWED_GROUP`) and proxies requests to nginx with the user's identity in `X-Forwarded-User` / `X-Forwarded-Email` headers. Users who authenticate but are not in the allowed group are denied access. Upload and category creation work without a credential prompt — the SSO session handles auth. For every `/api/` request nginx asks oauth2-proxy to confirm the session and takes the user's identity from that answer, so identity headers sent by a client are never trusted. If oauth2-proxy is not running (for example the overlay was left out), the API refuses requests rather than falling back to no auth.
+nginx is the front door. For every request it asks the generator whether the viewer may open that file, and the generator answers from the folder's access setting and the viewer's identity, which it gets from [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) using the session cookie. A visitor who needs to sign in sees a branded sign-in page with the site logo and a **Sign in** button; after logging in with your OIDC provider they return to the page they asked for. Users who authenticate but are not in `OIDC_ALLOWED_GROUP` are treated as not signed in. Upload and category creation work without a credential prompt. For every `/api/` request nginx asks oauth2-proxy to confirm the session and takes the user's identity from that answer, so identity headers sent by a client are never trusted. If oauth2-proxy is not running, everything except public folders is refused rather than falling back to no auth.
+
+### Folder access (OIDC mode)
+
+Each category has one of four access levels. Admins and the folder's owner change it with the **Access** button beside the category name; it is stored in the folder's `meta.json`.
+
+| Access | `meta.json` | Who can see the folder and open its files |
+|--------|-------------|-------------------------------------------|
+| **Only me** | `"access": "private", "users": ["alice@example.com"]` | The listed users (matched on email or username, case-insensitive) |
+| **Groups** | `"access": "group", "groups": ["finance"]` | Members of any listed group |
+| **Signed-in users** | `"access": "authenticated"` (or no `access` key) | Anyone who can sign in (in `OIDC_ALLOWED_GROUP`) — the default, and how every folder behaved before |
+| **Public** | `"access": "public"` | Anyone with the link, no sign-in. The index shows public folders to anonymous visitors, with a **Sign in** button |
+
+- **Admins** (members of `OIDC_ADMIN_GROUP`) can see every folder and change any folder's access.
+- **Owners**: a folder created with **New category** records its creator as `owner`. The owner can always open it (so they can't lock themselves out) and can change its access. Folders created on the filesystem have no owner until an admin sets their access.
+- **Choosing groups**: owners can only pick groups they belong to; admins can type any group name.
+- **Public folders** are restricted by `PUBLIC_FOLDERS`: `admin` (default — only admins can make a folder public), `owner` (owners too) or `off` (never). Pages in public folders get the hosted-page sandbox (see [Security](#security)) because they need no session cookie.
+- Group names match with or without Keycloak's leading `/` (`/finance` = `finance`). Matching is exact: membership of `/finance/team` does **not** grant `/finance`.
+- A `meta.json` that cannot be parsed, an unknown access value, or a group/private folder with an empty list locks the folder to admins until it is fixed.
+- Short links into a folder behave like its files: anonymous visitors are asked to sign in, and users without access get "not found".
+- Access is only enforced in OIDC mode. In other modes, folders set to group or private are left off the index and a warning is logged, but their files are still served to anyone with the URL.
+
+Changes take effect immediately for file access; the index updates within a second.
 
 ### Provider setup (Keycloak example)
 
@@ -347,14 +378,14 @@ An [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) container sits i
    - **Client authentication:** **ON** (this makes it a confidential client with a secret)
    - **Valid Redirect URIs:** `http(s)://<your-host>/oauth2/callback`
 3. Go to the **Credentials** tab and copy the **Client Secret**
-4. Create a **group** (e.g. `easyhoster-users`) under **Groups** and add the users who should have access
+4. Create a **group** (e.g. `easyhoster-users`) under **Groups** and add the users who should have access. Optionally create an admin group (e.g. `easyhoster-admins`) and groups to share folders with (e.g. `finance`)
 5. Add a groups mapper to the client's **dedicated scope** (this ensures the `groups` claim is always included in the ID token):
    - Go to **Clients** → your client → **Client Scopes** tab
    - Click on the **dedicated scope** (named `easy-hoster-dedicated` — it matches your client ID)
    - Click **Configure a new mapper** (or **Add mapper** → **By configuration**)
    - Choose **Group Membership**
    - Set **Name** to `groups`, **Token Claim Name** to `groups`
-   - Turn **OFF** "Full group path" (so groups appear as `easyhoster-users`, not `/easyhoster-users`)
+   - Turn **OFF** "Full group path" (so groups appear as `easyhoster-users`, not `/easyhoster-users`). Folder access accepts either form, but `OIDC_ALLOWED_GROUP` and `OIDC_ADMIN_GROUP` must match what the token contains
    - Ensure **Add to ID token** is **ON**
    - Click **Save**
 
@@ -367,6 +398,9 @@ OIDC_CLIENT_SECRET=your-client-secret
 COOKIE_SECRET=<output of: openssl rand -base64 24>
 OIDC_COOKIE_SECURE=true   # set false for local development without TLS
 OIDC_ALLOWED_GROUP=easyhoster-users
+GENERATOR_TOKEN=<output of: openssl rand -hex 32>   # required
+OIDC_ADMIN_GROUP=easyhoster-admins   # optional: sees and manages every folder
+PUBLIC_FOLDERS=admin                 # optional: admin | owner | off
 ```
 
 ### Start with the overlay
@@ -375,11 +409,13 @@ OIDC_ALLOWED_GROUP=easyhoster-users
 docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d --build
 ```
 
-In OIDC mode, nginx is not exposed to the host — all traffic goes through oauth2-proxy on the configured `PORT` (default `4180`).
+The site is served by nginx on the configured `PORT` (default `4180`, as before). oauth2-proxy is not exposed to the host; nginx forwards `/oauth2/*` to it. Put a TLS-terminating proxy in front for production and set `OIDC_COOKIE_SECURE=true`; if that proxy reports client IPs, set `TRUSTED_PROXIES` to its address.
+
+> **Upgrading from an earlier version:** oauth2-proxy used to sit in front of nginx. It now sits behind it, so the published port belongs to nginx and `GENERATOR_TOKEN` is required. The redirect URI (`/oauth2/callback`) is unchanged.
 
 ### OIDC + nginx-proxy
 
-If you also run behind nginx-proxy, use the additional `docker-compose.oidc-nginx-proxy.yml` overlay. This routes nginx-proxy traffic to oauth2-proxy (not directly to nginx), so the OIDC login flow is enforced.
+If you also run behind nginx-proxy, use the additional `docker-compose.oidc-nginx-proxy.yml` overlay. It attaches nginx to the nginx-proxy network and tells oauth2-proxy its public callback URL.
 
 ```bash
 docker compose \
@@ -395,7 +431,7 @@ Add `VIRTUAL_HOST` to `.env` as with a normal nginx-proxy deployment:
 VIRTUAL_HOST=reports.example.com
 ```
 
-> **Note:** Do not combine `docker-compose.nginx-proxy.yml` with `docker-compose.oidc.yml` directly — use `docker-compose.oidc-nginx-proxy.yml` instead, which correctly routes nginx-proxy traffic through oauth2-proxy.
+> **Note:** Do not combine `docker-compose.nginx-proxy.yml` with `docker-compose.oidc.yml` directly — use `docker-compose.oidc-nginx-proxy.yml` instead, which also sets oauth2-proxy's public callback URL.
 
 ---
 
@@ -445,7 +481,8 @@ easyhoster/
 │   └── reports/
 ├── generator/
 │   ├── generate.py                 ← index builder + file watcher
-│   ├── shortlinks_server.py        ← /s/<code> redirects + upload + mkdir APIs
+│   ├── shortlinks_server.py        ← /s/<code> redirects + upload, mkdir and access APIs
+│   ├── access.py                   ← per-folder access control (OIDC mode)
 │   ├── entrypoint.sh               ← fixes volume ownership, drops to non-root
 │   ├── templates/
 │   │   └── index.html.j2           ← index page template

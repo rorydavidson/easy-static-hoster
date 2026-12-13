@@ -6,6 +6,14 @@ GET  /s/<code>         → 302 redirect to the mapped page
 POST /api/shortlinks   → set or remove a short link (JSON body; same auth as upload)
 POST /api/upload       → upload an HTML file to an existing category folder
                          (only active when BASIC_AUTH env var is set)
+POST /api/mkdir        → create a category folder
+POST /api/access       → change a folder's access (OIDC; admins and owners)
+
+OIDC mode only, reached through nginx (never directly; GENERATOR_TOKEN):
+GET  /_index           → the index, filtered to the categories the viewer
+                         may see (see access.py)
+GET  /_authz           → nginx auth_request target for every hosted file:
+                         204 allowed, 401 sign in first, 403 no access
 """
 
 import base64
@@ -18,8 +26,11 @@ import threading
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from flask import Flask, request, jsonify, redirect, Response
+from flask import Flask, request, jsonify, redirect, Response, make_response
+from jinja2 import Environment, FileSystemLoader
 from markupsafe import escape
+
+import access
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +60,15 @@ _ALLOWED_SUFFIXES = {
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
 }
 
+# Who may make a folder public (no sign-in) in OIDC mode:
+#   admin (default) — members of OIDC_ADMIN_GROUP only
+#   owner           — also the folder's owner
+#   off             — nobody; "public" is not offered
+def _public_policy() -> str:
+    value = os.environ.get("PUBLIC_FOLDERS", "admin").strip().lower()
+    return value if value in ("admin", "owner", "off") else "admin"
+
+
 # Top-level names nginx routes elsewhere (/api/, /s/, oauth2-proxy's /oauth2/),
 # so a category with one of these names could never be browsed
 _RESERVED_FOLDERS = {"api", "s", "oauth2"}
@@ -57,6 +77,80 @@ _RESERVED_FOLDERS = {"api", "s", "oauth2"}
 _shortlinks_lock = threading.Lock()
 
 app = Flask(__name__)
+
+TEMPLATE_DIR = Path(__file__).parent / "templates"
+_jinja_env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)), autoescape=True)
+
+# Latest full (unfiltered) index context, published by generate.render_index.
+# The OIDC index is rendered per request from it, filtered per viewer.
+_index_context: dict | None = None
+_index_lock = threading.Lock()
+
+
+# Called after the API changes folders or access, so the index is current
+# before the browser reloads (the file watcher alone takes a few seconds)
+_rebuild_hook = None
+
+
+def set_rebuild_hook(fn) -> None:
+    global _rebuild_hook
+    _rebuild_hook = fn
+
+
+def _rebuild_now() -> None:
+    if _rebuild_hook is None:
+        return
+    try:
+        _rebuild_hook()
+    except Exception as exc:
+        log.error("Index rebuild after API change failed: %s", exc)
+
+
+def set_index_context(context: dict) -> None:
+    global _index_context
+    with _index_lock:
+        _index_context = context
+
+
+def _category_acl(cat: dict) -> access.Acl:
+    return access.Acl(
+        mode=cat.get("access", access.AUTHENTICATED),
+        groups=frozenset(cat.get("groups") or ()),
+        users=frozenset(cat.get("users") or ()),
+        owner=cat.get("owner", ""),
+    )
+
+
+def filter_context(context: dict, identity: "access.Identity | None") -> dict:
+    """Copy of an index context for one viewer (OIDC mode).
+
+    Keeps only the categories the viewer may open and marks the ones whose
+    access they may change. identity=None is an anonymous visitor: public
+    categories only (also used for the static fallback index on disk).
+    """
+    categories = []
+    for cat in context["categories"]:
+        acl = _category_acl(cat)
+        if not access.can_access(identity, acl):
+            continue
+        cat = dict(cat)
+        cat["can_manage"] = access.can_manage(identity, acl)
+        categories.append(cat)
+    filtered = dict(context)
+    filtered["categories"] = categories
+    filtered["total_pages"] = sum(len(c["pages"]) for c in categories)
+    filtered["signed_in"] = identity is not None
+    filtered["user_name"] = identity.principal if identity else ""
+    filtered["user_groups"] = sorted(identity.groups) if identity else []
+    filtered["is_admin"] = bool(identity and identity.is_admin)
+    filtered["public_folders"] = _public_policy()
+    # Anonymous visitors get a read-only index
+    filtered["upload_enabled"] = context["upload_enabled"] and identity is not None
+    return filtered
+
+
+def render_index_html(context: dict) -> str:
+    return _jinja_env.get_template("index.html.j2").render(**context)
 
 
 def _is_inside_content_dir(path: Path) -> bool:
@@ -85,6 +179,41 @@ def save_shortlinks(links: dict) -> None:
     tmp.rename(links_file)
 
 
+def _internal_request_ok() -> bool:
+    """In OIDC mode, require the shared secret nginx adds, when one is set."""
+    if not _GENERATOR_TOKEN:
+        return True
+    token = request.headers.get("X-Generator-Token", "")
+    return hmac.compare_digest(token.encode("utf-8"), _GENERATOR_TOKEN.encode("utf-8"))
+
+
+def _api_identity() -> "access.Identity | None":
+    """The user nginx authenticated via oauth2-proxy for /api/ (OIDC mode).
+
+    nginx always overwrites these headers from oauth2-proxy's auth response.
+    """
+    if not _internal_request_ok():
+        return None
+    identity = access.identity_from_headers(request.headers, "X-Forwarded")
+    return identity if identity.names else None
+
+
+def _cookie_identity() -> "access.Identity | None":
+    """The signed-in user, asked of oauth2-proxy with the session cookie.
+
+    Used where anonymous visitors are allowed (index, hosted files, short
+    links). Raises access.IdentityUnavailable if oauth2-proxy is down.
+    """
+    return access.fetch_identity(request.headers.get("Cookie", ""))
+
+
+def _may_access_path(path: str) -> bool:
+    """Folder check for a content path on /api/; always true outside OIDC mode."""
+    if not _OIDC_MODE:
+        return True
+    return access.uri_allowed(CONTENT_DIR, "/" + quote(path.lstrip("/")), _api_identity())
+
+
 def _check_upload_auth() -> bool:
     """Return True if the request is authenticated.
 
@@ -93,14 +222,7 @@ def _check_upload_auth() -> bool:
     In Basic Auth mode, the Authorization header is checked as before.
     """
     if _OIDC_MODE:
-        if _GENERATOR_TOKEN:
-            token = request.headers.get("X-Generator-Token", "")
-            if not hmac.compare_digest(token.encode("utf-8"), _GENERATOR_TOKEN.encode("utf-8")):
-                return False
-        return bool(
-            request.headers.get("X-Forwarded-User")
-            or request.headers.get("X-Forwarded-Email")
-        )
+        return _api_identity() is not None
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Basic "):
         return False
@@ -118,8 +240,25 @@ def redirect_shortlink(code):
     links = load_shortlinks()
     target = links.get(code)
 
+    # A link into a folder the user cannot open looks like no link at all;
+    # an anonymous visitor is sent to sign in first (nginx turns 401 into
+    # the sign-in page and brings them back here afterwards)
+    if target and _OIDC_MODE:
+        if not _internal_request_ok():
+            target = None
+        else:
+            uri = "/" + quote(target.lstrip("/"))
+            if not access.uri_is_public(CONTENT_DIR, uri):
+                try:
+                    identity = _cookie_identity()
+                except access.IdentityUnavailable:
+                    return Response("Service unavailable\n", 503, mimetype="text/plain")
+                if identity is None:
+                    return Response("Sign-in required\n", 401, mimetype="text/plain")
+                if not access.uri_allowed(CONTENT_DIR, uri, identity):
+                    target = None
+
     if not target:
-        from flask import make_response
         resp = make_response(f"Short link '{escape(code)}' not found", 404)
         resp.headers["Content-Type"] = "text/html; charset=utf-8"
         return resp
@@ -153,6 +292,9 @@ def handle_shortlink():
 
     if code and not _CODE_RE.match(code):
         return jsonify({"error": "code must be lowercase letters, digits, hyphens or underscores"}), 400
+
+    if not _may_access_path(page_path):
+        return jsonify({"error": "you do not have access to that page"}), 403
 
     with _shortlinks_lock:
         links = load_shortlinks()
@@ -199,6 +341,9 @@ def handle_upload():
         return jsonify({"error": "invalid folder"}), 400
 
     if not folder_path.is_dir():
+        return jsonify({"error": f"folder '{folder}' not found"}), 400
+
+    if not _may_access_path(folder + "/"):
         return jsonify({"error": f"folder '{folder}' not found"}), 400
 
     # ── Validate filename ─────────────────────────────────────────────────
@@ -271,8 +416,137 @@ def handle_mkdir():
         log.error("mkdir failed: %s", exc)
         return jsonify({"error": "failed to create category"}), 500
 
+    if _OIDC_MODE:
+        identity = _api_identity()
+        if identity is not None:
+            try:
+                access.write_access(CONTENT_DIR, folder_name, access.AUTHENTICATED,
+                                    [], [], owner_if_unset=identity.principal)
+            except Exception as exc:
+                log.error("Could not record owner of %s/: %s", folder_name, exc)
+
     log.info("Created category: %s/", folder_name)
+    _rebuild_now()
     return jsonify({"ok": True, "folder": folder_name})
+
+
+@app.route('/api/access', methods=['POST'])
+def handle_access():
+    """Change a folder's access mode (OIDC mode; admins and folder owners).
+
+    JSON body: {"folder": "...", "access": "private|group|authenticated|public",
+                "groups": [...]}   ("groups" only for "group")
+    "private" restricts the folder to the user making the change.
+    """
+    if not _OIDC_MODE:
+        return jsonify({"error": "folder access needs OIDC sign-in"}), 403
+    identity = _api_identity()
+    if identity is None:
+        return jsonify({"error": "invalid credentials"}), 401
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid JSON"}), 400
+    folder = str(data.get("folder", "")).strip()
+    mode = str(data.get("access", "")).strip().lower()
+    groups = data.get("groups") or []
+    if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+        return jsonify({"error": "groups must be a list of names"}), 400
+
+    if (not folder or "/" in folder or "\\" in folder or folder.startswith(".")
+            or not (CONTENT_DIR / folder).is_dir()
+            or not _is_inside_content_dir(CONTENT_DIR / folder)):
+        return jsonify({"error": "folder not found"}), 404
+    current = access.folder_acl(CONTENT_DIR, folder)
+    if not access.can_access(identity, current):
+        return jsonify({"error": "folder not found"}), 404
+    if not access.can_manage(identity, current):
+        return jsonify({"error": "only the folder's owner or an admin can change its access"}), 403
+
+    if mode not in access.MODES:
+        return jsonify({"error": "unknown access mode"}), 400
+    if mode == access.PUBLIC:
+        policy = _public_policy()
+        if policy == "off" or (policy == "admin" and not identity.is_admin):
+            return jsonify({"error": "you are not allowed to make folders public"}), 403
+    if mode == access.GROUP and not identity.is_admin:
+        # Non-admins may only share with groups they belong to themselves
+        wanted = {access.normalize_group(g) for g in groups}
+        if not wanted <= identity.groups:
+            return jsonify({"error": "you can only choose groups you are a member of"}), 403
+
+    try:
+        acl = access.write_access(
+            CONTENT_DIR, folder, mode, groups,
+            [identity.principal] if mode == access.PRIVATE else [],
+            owner_if_unset=identity.principal,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        log.error("Failed to write access for %s/: %s", folder, exc)
+        return jsonify({"error": "failed to save"}), 500
+
+    log.info("Access for %s/ set to %s by %s", folder, mode, identity.principal)
+    _rebuild_now()
+    return jsonify({"ok": True, "access": acl.mode, "groups": sorted(acl.groups),
+                    "users": sorted(acl.users)})
+
+
+@app.route('/_index', methods=['GET'])
+def oidc_index():
+    """Per-user index (OIDC mode). nginx routes / and /index.html here.
+
+    Anonymous visitors see the public folders, or are sent to sign in (401)
+    when there are none.
+    """
+    if not _OIDC_MODE or not _internal_request_ok():
+        return Response("Not found\n", 404, mimetype="text/plain")
+    with _index_lock:
+        context = _index_context
+    if context is None:
+        return Response("Starting up, please retry\n", 503, mimetype="text/plain")
+    try:
+        identity = _cookie_identity()
+    except access.IdentityUnavailable as exc:
+        log.error("Index: oauth2-proxy unavailable: %s", exc)
+        return Response("Service unavailable\n", 503, mimetype="text/plain")
+    view = filter_context(context, identity)
+    if identity is None and (not view["categories"] or request.args.get("signin")):
+        return Response("Sign-in required\n", 401, mimetype="text/plain")
+    resp = make_response(render_index_html(view), 200)
+    resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    # Differs per user: never let a shared cache keep it
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+@app.route('/_authz', methods=['GET'])
+def authz():
+    """nginx auth_request target for hosted files (OIDC mode).
+
+    X-Original-URI carries nginx's raw $request_uri; the session cookie comes
+    with the subrequest. 204 allowed, 401 sign in first, 403 no access.
+    X-Folder-Access: public lets nginx sandbox pages anyone can load.
+    """
+    if not _OIDC_MODE or not _internal_request_ok():
+        return Response(status=403)
+    # WSGI decodes headers as latin-1; encoding back gives nginx's raw bytes
+    uri = request.headers.get("X-Original-URI", "").encode("latin-1", "replace")
+    if access.uri_is_public(CONTENT_DIR, uri):
+        resp = Response(status=204)
+        resp.headers["X-Folder-Access"] = "public"
+        return resp
+    try:
+        identity = _cookie_identity()
+    except access.IdentityUnavailable as exc:
+        log.error("Access check failed, oauth2-proxy unavailable: %s", exc)
+        return Response(status=503)
+    if identity is None:
+        return Response(status=401)
+    if access.uri_allowed(CONTENT_DIR, uri, identity):
+        return Response(status=204)
+    return Response(status=403)
 
 
 def start(content_dir: Path | None = None) -> None:
@@ -290,4 +564,9 @@ def start(content_dir: Path | None = None) -> None:
 
     log.info("Shortlinks server starting on port %d with waitress", PORT)
     from waitress import serve
-    serve(app, host="0.0.0.0", port=PORT)
+    if _OIDC_MODE and not _GENERATOR_TOKEN:
+        log.warning("GENERATOR_TOKEN is not set: any container on the Docker "
+                    "network could forge identity headers to the generator")
+    # Every hosted file is access-checked here in OIDC mode, so allow more
+    # concurrent requests than waitress's default of 4
+    serve(app, host="0.0.0.0", port=PORT, threads=16)

@@ -14,7 +14,7 @@ Two containers in basic mode, up to four in OIDC mode:
 |-----------------|---------------------------------------------------------------|
 | `nginx`         | Serves static files and the generated index                   |
 | `generator`     | Watches content volume, rebuilds `index.html` on file changes |
-| `oauth2-proxy`  | (OIDC mode only) Handles SSO login flow, proxies to nginx     |
+| `oauth2-proxy`  | (OIDC mode only) Handles SSO login flow and sessions; sits behind nginx, which asks it via `auth_request` |
 | `redis`         | (OIDC mode only) Stores session data server-side to avoid cookie size limits |
 
 Shared volume (`content/`) is the only data store. Generator writes `index.html` to the root of that volume; Nginx serves everything from it.
@@ -34,11 +34,13 @@ content/
 ## Key Files
 
 - `docker-compose.yml` — orchestration, env vars, volume mounts
-- `docker-compose.oidc.yml` — OIDC overlay: adds oauth2-proxy, hides nginx port
+- `docker-compose.oidc.yml` — OIDC overlay: adds oauth2-proxy + redis behind nginx, requires `GENERATOR_TOKEN`
 - `docker-compose.oidc-nginx-proxy.yml` — combined OIDC + nginx-proxy overlay
 - `nginx/nginx.conf` — security headers, rate limiting, file serving rules
 - `nginx/Dockerfile` — minimal nginx:alpine image, non-root user
 - `generator/generate.py` — directory walker + Jinja2 renderer + watchdog watcher
+- `generator/access.py` — per-folder access control (OIDC mode): ACLs from `meta.json`, identity from oauth2-proxy
+- `generator/shortlinks_server.py` — Flask API: short links, upload, mkdir, `/api/access`; internal `/_index` (per-user index) and `/_authz` (nginx `auth_request` target)
 - `generator/templates/index.html.j2` — index page template (no external deps)
 - `generator/requirements.txt` — watchdog, jinja2, flask, waitress (keep minimal); test-only deps in `requirements-dev.txt`
 - `oauth2-proxy/sign_in.html` — branded OIDC sign-in page (Go template)
@@ -51,6 +53,7 @@ content/
 - **Filename humanization:** `my-report-2025.html` → "My Report 2025". Hyphens and underscores become spaces, title-cased.
 - **`_`-prefixed HTML files** (e.g. `_example.html`) are "example" placeholders: shown in the index only while no regular HTML files exist in the folder. Hidden automatically once real content is added. Still served by Nginx if linked directly.
 - **`meta.json` in a folder** (optional): `{ "title": "Custom Name", "order": 1, "hidden": false }`. `hidden` only removes the category from the index; its files are still served.
+- **Folder access (OIDC mode only)** in `meta.json`: `"access"` is `public` | `authenticated` (default) | `group` (with `"groups": [...]`) | `private` (with `"users": [...]`); `"owner"` may change it. Admins (`OIDC_ADMIN_GROUP`) see and manage everything. Fails closed on malformed values. Outside OIDC mode, group/private folders are left off the index (with a warning) but still served.
 - Files at the content root (other than `index.html`) are not shown in the index.
 - Subdirectories deeper than one level are ignored.
 
@@ -88,14 +91,18 @@ docker compose build && docker compose up -d
 | `OIDC_GROUPS_CLAIM`  | `groups`       | JWT claim containing group membership list       |
 | `CONTENT_SANDBOX`    | `true`         | Set `false` to drop the hosted-page sandbox (breaks `fetch()` of own files, `localStorage`) |
 | `TRUSTED_PROXIES`    | (unset)        | CIDRs allowed to set the client IP via `X-Forwarded-For`; `auto` = Docker networks nginx is attached to (nginx-proxy overlay default); OIDC overlay defaults to RFC-1918 ranges |
-| `GENERATOR_TOKEN`    | (unset)        | OIDC mode only: shared secret nginx injects as `X-Generator-Token` on internal API calls; generator rejects requests missing it, preventing other Docker-network containers spoofing `X-Forwarded-User` |
+| `GENERATOR_TOKEN`    | (unset)        | OIDC mode: **required** by the overlay. Shared secret nginx injects as `X-Generator-Token` on calls to the generator; the generator rejects requests missing it, preventing other Docker-network containers spoofing identity headers. Characters `A-Za-z0-9+/=_-` only |
+| `OIDC_ADMIN_GROUP`   | (unset)        | OIDC mode: members see every folder and can change any folder's access |
+| `PUBLIC_FOLDERS`     | `admin`        | OIDC mode: who may set a folder to public — `admin`, `owner` or `off` |
+| `OAUTH2_PROXY_URL`   | `http://oauth2-proxy:4180` | Where the generator asks oauth2-proxy who owns a session cookie |
 
 ## Security Posture
 
 - Nginx runs as non-root (`nginx` user, uid 101)
 - Generator runs as non-root (`appuser`, uid 1000)
 - `server_tokens off` — no version disclosure
-- Security headers on all responses: `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`; `Content-Security-Policy` on the generated index; on public sites hosted pages get a CSP `sandbox` (opaque origin) so their scripts cannot reach the index or the API. Skipped behind OIDC/`AUTH_GLOBAL` because sandboxed pages' subresource requests carry no session cookie
+- Security headers on all responses: `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `X-XSS-Protection: 0`; `Content-Security-Policy` on the generated index; on public sites hosted pages get a CSP `sandbox` (opaque origin) so their scripts cannot reach the index or the API. Skipped behind OIDC/`AUTH_GLOBAL` because sandboxed pages' subresource requests carry no session cookie — except pages in OIDC public folders, which need no cookie
+- Containers run with `no-new-privileges`, bounded json-file logs, and healthchecks (nginx: `/healthz`)
 - Rate limiting: 5 req/s per IP, burst 20; `/api/` additionally 10 req/min, burst 10 (credential brute force)
 - No directory listing — only the generated `index.html` serves as navigation
 - Only `.html` files are linked from the index; Nginx still serves any valid file path (for assets referenced by HTML files)
@@ -121,7 +128,14 @@ Three mutually exclusive modes, controlled by environment variables:
 4. Generate a cookie secret: `openssl rand -base64 24`
 5. Start with the OIDC overlay: `docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d`
 
-In OIDC mode, nginx is not exposed to the host — all traffic goes through oauth2-proxy on the configured `PORT` (default 4180). The credential modal is not shown; uploads rely on the OIDC session. nginx validates every `/api/` request against oauth2-proxy's `/oauth2/auth` endpoint (`auth_request`) and sets `X-Forwarded-User`/`X-Forwarded-Email` from its response; client-supplied values are always discarded. The generated snippets live in `/etc/nginx/api_auth.conf` and `/etc/nginx/oidc_auth_location.conf` (written by `nginx/entrypoint.sh`).
+In OIDC mode nginx is the front door on the configured `PORT` (default 4180) and proxies `/oauth2/*` to oauth2-proxy, which is not exposed. The credential modal is not shown; uploads rely on the OIDC session.
+
+- `/api/*`: nginx `auth_request`s oauth2-proxy's `/oauth2/auth` and sets `X-Forwarded-User`/`-Email`/`-Preferred-Username`/`-Groups` from its response; client-supplied values are always discarded.
+- Hosted files (`location /`): `auth_request /_authz` → generator, which reads the folder ACL and (unless public) asks oauth2-proxy for the cookie's identity (cached 30 s). 401 → oauth2-proxy sign-in page (`error_page 401 =403 /oauth2/sign_in`). `X-Folder-Access: public` makes nginx apply the CSP sandbox.
+- `/` and `/index.html`: proxied to the generator's `/_index`, rendered per viewer from the cached context. The `index.html` file on disk lists public folders only.
+- `/s/<code>`: generator checks the target folder's access with the cookie.
+
+The generated snippets (`api_auth.conf`, `oidc_auth_location.conf`, `index_location.conf`, `content_auth.conf`, `generator_token.conf`, `signin_redirect.conf`) are written by `nginx/entrypoint.sh` and are empty or static-file defaults outside OIDC mode.
 
 ## Development Notes
 

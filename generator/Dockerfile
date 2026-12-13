@@ -11,7 +11,7 @@ FROM base AS test
 
 COPY requirements-dev.txt .
 RUN pip install --no-cache-dir -r requirements-dev.txt
-COPY generate.py shortlinks_server.py ./
+COPY generate.py shortlinks_server.py access.py ./
 COPY templates/ templates/
 COPY tests/ tests/
 ENV PYTHONPATH=/app
@@ -32,6 +32,7 @@ COPY --from=test /tmp/.tests-passed /tmp/.test-sentinel
 
 COPY generate.py .
 COPY shortlinks_server.py .
+COPY access.py .
 COPY templates/ templates/
 COPY entrypoint.sh .
 RUN chmod +x entrypoint.sh

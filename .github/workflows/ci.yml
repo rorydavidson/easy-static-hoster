@@ -52,6 +52,7 @@ jobs:
           OIDC_CLIENT_SECRET: ci-placeholder
           COOKIE_SECRET: ci-placeholder-ci-placeholder-00
           OIDC_ALLOWED_GROUP: ci
+          GENERATOR_TOKEN: ci-placeholder
           VIRTUAL_HOST: ci.example
         run: |
           docker compose -f docker-compose.yml config -q
