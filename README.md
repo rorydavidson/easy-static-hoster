@@ -443,6 +443,7 @@ The site is served by nginx on the configured `PORT` (default `4180`, as before)
 
 Signed-out visitors land on the sign-in page, which lists folders whose access is **Public** (set by an admin from a folder's access menu, or `"access": "public"` in its `meta.json`; see `PUBLIC_FOLDERS`). If a public folder does not show there:
 
+0. Run `./update.sh --check` on the server; fix any `FIX` line first.
 1. Check the footer of the sign-in page shows a version (`… · v1.1-…`). If it doesn't, oauth2-proxy is serving an old template: run `docker compose restart oauth2-proxy` (or `./update.sh`).
 2. `curl -s https://<your-host>/api/public` should list the folder. If it is missing, check the folder's `meta.json` has `"access": "public"` and no `"hidden": true`, and that the folder is directly under `CONTENT_DIR`.
 3. If `/api/public` answers 401 or 404, nginx or the generator image is older than the sign-in page: `docker compose pull && docker compose up -d`.
@@ -482,6 +483,8 @@ It runs `git pull`, `docker compose pull` and `docker compose up -d`, then resta
 ```bash
 COMPOSE_FILE=docker-compose.yml:docker-compose.oidc.yml
 ```
+
+It then checks the running setup and prints `FIX` lines for anything wrong; `./update.sh --check` runs only the checks. In OIDC mode nginx must be the front door: if oauth2-proxy proxies to an upstream itself, publishes a port, has `VIRTUAL_HOST`, or an old container elsewhere still has the same `VIRTUAL_HOST`, visitors get the sign-in page for everything, including public folders and `/api/public`. That is the layout before per-folder access, and an old `docker-compose.override.yml` or copied compose file can keep it alive.
 
 The version it prints (e.g. `1.1-60-gabc1234`) is also shown in the footer of the index and of the sign-in page, so you can check which build a browser is seeing. On the sign-in page, the version and the public folder list both come from the generator: if neither shows, see the troubleshooting note under [OIDC / SSO authentication](#oidc--sso-authentication).
 
